@@ -6,6 +6,18 @@
 #define QT_EDGEBAR_W    6       // 边条宽（更纤细 2026.10.21）
 #define QT_EDGE_HOT     6       // 唤出热区外扩像素
 
+// 跨文件取证日志（实现在 QuickToolDlg.cpp，紧随 QtPunchLog：旗标/文件句柄/时间戳格式
+// 共用，exe 旁 QTL_log.flag 才启用、缺省零开销）2026.11.04
+void QtEdgeBarLog(LPCTSTR a_szFmt,...);
+
+// v1.0.107 遮挡方取证/对抗压制助手（实现在 QuickToolDlg.cpp，stdafx.h 声明）：
+// FindCovering=z 上方第一个构成遮挡外来窗；LogCoverOffender=身份行；SuppressCover=压底
+HWND QtFindCoveringWnd(HWND a_hSelf,int a_iMinW,int a_iMinH);
+void QtLogCoverOffender(LPCTSTR a_szTag,HWND a_hOff,HWND a_hSelf);
+BOOL QtSuppressCoverWnd(HWND a_hSelf,HWND a_hOff,LPCTSTR a_szTag);
+
+static DWORD g_dwEdgeSuppressTick=0;              // 边条对抗压制限频基准（300ms，同主窗收紧档）2026.11.04
+
 BEGIN_MESSAGE_MAP(CEdgeBarWnd, CWnd)
     ON_WM_PAINT()
     ON_WM_MOUSEMOVE()
@@ -14,6 +26,7 @@ END_MESSAGE_MAP()
 CEdgeBarWnd::CEdgeBarWnd(){
     m_iScreenHeight=0;
     m_bLeft=FALSE;
+    m_iCoverStreak=0;
 }
 
 CEdgeBarWnd::~CEdgeBarWnd(){
@@ -67,6 +80,12 @@ BOOL CEdgeBarWnd::IsForegroundFullScreen(HWND a_hExclude){
     HWND hFore=::GetForegroundWindow();
     if(!hFore || hFore==a_hExclude) return FALSE;
     if(hFore==GetShellWindow()) return FALSE;                   // 桌面/Shell 不算全屏程序
+    // 样式过滤 2026.10.28：带标题栏/最大化样式的前台窗口绝非 DX 独占全屏——最大化普通
+    // 窗口矩形(-8,-8,1928,1088)同样盖满主屏，此前纯矩形判据把它误判为独占全屏，
+    // OnTimer 每 200ms 摘主窗/边条 TOPMOST，主窗被前台最大化窗口盖住（"鼠标一到主窗
+    // 窗口就消失/闪"的直接成因）；DX 独占全屏窗口是无边框 POPUP，无这些样式
+    LONG_PTR lStyle=::GetWindowLongPtr(hFore,GWL_STYLE);
+    if(lStyle & (WS_CAPTION|WS_MAXIMIZE)) return FALSE;
     CRect rcFore;
     if(!::GetWindowRect(hFore,rcFore)) return FALSE;            // 高权限窗口取不到矩形：保守视为非全屏
     return rcFore.left<=0 && rcFore.top<=0
@@ -74,14 +93,60 @@ BOOL CEdgeBarWnd::IsForegroundFullScreen(HWND a_hExclude){
         && rcFore.bottom>=GetSystemMetrics(SM_CYSCREEN);
 }
 
+// 边条上方是否有其它进程的可见窗口遮挡 2026.11.04（v1.0.101）：与主窗
+// CQuickToolDlg::IsCoveredAbove 同语义。v1.0.107 改为 QtFindCoveringWnd 非空判断
+// （单一事实源，遍历/跳过规则与主窗同源，阈值 2x2px 适配 6px 窄条）
+BOOL CEdgeBarWnd::IsCoveredByForeign(){
+    if(!GetSafeHwnd() || !IsWindowVisible()) return FALSE;
+    return QtFindCoveringWnd(m_hWnd,2,2)!=NULL;
+}
+
 // 永久置顶维护 2026.10.22：TOPMOST 被系统/其它窗口操作丢掉时立即补回；
 // a_bAllow=FALSE（DX 独占全屏）摘除 TOPMOST 让位全屏，全屏结束后自动恢复。
 // 仅在状态与目标不符时才动窗口，供 200ms 周期调用不闪烁
+// v1.0.101 2026.11.04 补带内顶回（任务栏式遮挡解除）：TOPMOST 位已亮但带内 z 序被
+// 其它进程 TOPMOST 窗口压住（把手被盖表现为「放不上去」）——重申 HWND_TOPMOST 重新
+// 插到置顶带最前；不激活不闪烁；DX 让位分支原样（a_bAllow=FALSE 时绝不顶回）
 void CEdgeBarWnd::EnsureTopmost(BOOL a_bAllow){
     if(!GetSafeHwnd()) return;
+    if(QtThreadInMenuMode()) return;    // 菜单模态期冻结 z 序操作（同主窗 EnsureMainTopmost，v1.0.105）：重申带顶会压住 #32768 菜单窗
+    // v1.0.111 输入法让位闸（同主窗）：搜索框输中文期（本进程持焦+输入法开启态/候选窗
+    // 在场）边条重申带顶可能盖到被拖到屏缘的候选窗——重申两处停火；下方检测/计败/
+    // 取证/压制链照常（遮挡方取证黑名单已挡输入法族窗，不会误压候选窗）
+    BOOL bIme=QtImeHoldAbove(m_hWnd,NULL) || QtImeSoftHold();
     BOOL bTop=(GetExStyle()&WS_EX_TOPMOST)!=0;
-    if(a_bAllow && !bTop) SetWindowPos(&wndTopMost,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
-    else if(!a_bAllow && bTop) SetWindowPos(&wndNoTopMost,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+    if(a_bAllow && !bTop && !bIme) SetWindowPos(&wndTopMost,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+    else if(!a_bAllow && bTop){
+        SetWindowPos(&wndNoTopMost,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        m_iCoverStreak=0;                             // 让位期遮挡计数无意义，复位
+    }
+    else if(a_bAllow && bTop){
+        // v1.0.104 每拍无条件重申 HWND_TOPMOST（同主窗）：不再以遮挡实测为触发条件——
+        // IsCoveredByForeign 对无激活工具窗/穿透层有检测盲区，任务栏式每拍直接插回带顶
+        // v1.0.111：输入法让位拍跳过重申（下方检测/压制照常）
+        if(!bIme) SetWindowPos(&wndTopMost,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        HWND hOff=QtFindCoveringWnd(m_hWnd,2,2);
+        if(hOff){
+            if(m_iCoverStreak<250) m_iCoverStreak++;  // 防长期累加回绕
+            // v1.0.107 同构补齐：遮挡方身份行（streak=3/15）+ 对抗压制（streak≥3 起
+            // 300ms 限频——把手被对抗窗持续反压时同样压底，出拳目标=遮挡方）
+            if(m_iCoverStreak==3 || m_iCoverStreak==15)
+                QtLogCoverOffender(_T("EDGE-TOP"),hOff,m_hWnd);
+            if(m_iCoverStreak==3)
+                QtEdgeBarLog(_T("EDGE-TOP in-band raise failing streak=3"));
+            if(m_iCoverStreak>=3){
+                DWORD dwNow=::GetTickCount();
+                if(dwNow-g_dwEdgeSuppressTick>=300){
+                    g_dwEdgeSuppressTick=dwNow;
+                    if(QtSuppressCoverWnd(m_hWnd,hOff,_T("EDGE-TOP")))
+                        SetWindowPos(&wndTopMost,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+                }
+            }
+        }else{
+            if(m_iCoverStreak!=0) QtEdgeBarLog(_T("EDGE-TOP in-band raise cleared (streak %d)"),m_iCoverStreak);   // 遮挡解除取证（含首发解除与连败后解除）
+            m_iCoverStreak=0;
+        }
+    }else if(m_iCoverStreak!=0) m_iCoverStreak=0;
 }
 
 void CEdgeBarWnd::ShowBar(){

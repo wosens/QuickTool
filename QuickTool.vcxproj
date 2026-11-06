@@ -217,7 +217,11 @@
     <ClInclude Include="..\..\..\..\Company\Project\40.三化\模块化\Sun Standard Class Library\Include\TreePackInterface.h" />
     <ClInclude Include="BrowseForFolder.h" />
     <ClInclude Include="CAutoStick.h" />
+    <ClInclude Include="SysAreaWnd.h" />
+    <ClInclude Include="StartCatalog.h" />
+    <ClInclude Include="StartMenuWnd.h" />
     <ClInclude Include="DlgInputBox.h" />
+    <ClInclude Include="DlgSettings.h" />
     <ClInclude Include="DlgPathManage.h" />
     <ClInclude Include="QuickTool.h" />
     <ClInclude Include="QuickToolDlg.h" />
@@ -246,7 +250,11 @@
     <ClCompile Include="BrowseForFolder.cpp" />
     <ClCompile Include="CAutoStick.cpp" />
     <ClCompile Include="EdgeBarWnd.cpp" />
+    <ClCompile Include="SysAreaWnd.cpp" />
+    <ClCompile Include="StartCatalog.cpp" />
+    <ClCompile Include="StartMenuWnd.cpp" />
     <ClCompile Include="DlgInputBox.cpp" />
+    <ClCompile Include="DlgSettings.cpp" />
     <ClCompile Include="DlgPathManage.cpp" />
     <ClCompile Include="QuickTool.cpp" />
     <ClCompile Include="QuickToolDlg.cpp" />

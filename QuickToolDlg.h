@@ -8,14 +8,21 @@
 #include "TrayIcon.h"
 #include "CAutoStick.h"
 #include "EdgeBarWnd.h"
+#include "SysAreaWnd.h"
 
 
 class CQuickToolDlg;
+class CMyWndListCtrl;                                   // 任务栏式窗口列表（树下方）2026.10.27
 
 #define ICON_PANEL_DEF_WIDTH    76              // 图标区缺省宽度（16x16 图标一排多个）2026.10.20
 #define ICON_PANEL_MIN_WIDTH    42              // 图标区最小宽度 2026.10.20
 #define ICON_SPLITTER_WIDTH     3               // 分隔条宽度（像素）2026.10.20
 #define ICON_DIR_NAME           _T("Icons\\")   // 图标快捷方式存放目录（exe 同目录）2026.10.20
+#define QT_GROUP_BAR_H          16              // 图标区分组条高度（名称显示+上下拖动改组高度）2026.10.26
+#define QT_GROUP_MIN_H          24              // 分组图标列表最小高度（一行图标）2026.10.26
+#define QT_GROUP_DEF_H          96              // 分组缺省高度（未保存记录且非末组时用）2026.10.26
+#define QT_LAYOUT_MAX_GRP       64              // 布局归一化单次参与分组上限（防御异常配置；超出部分整组隐藏）2026.11.03
+#define QT_TREE_DUMMY_TEXT      _T("...")      // 树惰性加载占位子节点文本（不入 m_aAllPath，展开时删换真实子项，v1.0.74）2026.10.29
 
 class CMyTreeCtrl:public CTreeCtrl{
 public:
@@ -32,8 +39,11 @@ protected:
     CImageList* m_pDragImage;
     CPoint      m_pntDragPoint;     // 拖动过程中的最近鼠标客户区坐标
     int         m_iScrollDir;       // 边缘自动滚动方向：0 不滚 / -1 向上 / 1 向下 2026.8.27
+    BOOL        m_bDropOnIcons;     // 拖动悬停在图标区上（放下加入高频区）2026.10.26
+    int         m_iDropGroup;       // 拖动悬停的目标分组索引（-1 无效）2026.10.26
 
     afx_msg void OnTvnBegindrag(NMHDR* pNMHDR, LRESULT* pResult);
+    afx_msg void OnTvnItemExpanding(NMHDR* pNMHDR, LRESULT* pResult);   // 惰性加载：展开前占位换真实子项 2026.10.29
     afx_msg void OnMouseMove(UINT nFlags, CPoint point);
     afx_msg void OnLButtonUp(UINT nFlags, CPoint point);
     afx_msg void OnTimer(UINT_PTR nIDEvent);
@@ -41,6 +51,7 @@ protected:
     afx_msg BOOL OnEraseBkgnd(CDC* pDC);                            // 暗主题背景 2026.10.22
     void UpdateDropTarget(CPoint point);        // 更新拖放目标检测与高亮
     void EndDrag(BOOL bDrop);
+    CImageList* CreateTreeDragImage(HTREEITEM a_hItem,CPoint a_pntPress,CPoint& a_rpntHot); // 自建拖动图像：节点 16x16 图标+真实抓取热点 2026.10.27
 
     DECLARE_MESSAGE_MAP()
 };
@@ -53,14 +64,24 @@ class CMyIconListCtrl : public CListCtrl {
 public:
     CMyIconListCtrl();
     void SetOwner(CQuickToolDlg* a_pOwner);
+    void SetGroupIdx(int a_iIdx);                      // 所属分组索引（跨组拖放/回调带组）2026.10.26
     void SetHoverItem(int a_iItem);                     // 更新悬停项并重绘 2026.10.20
     void ResetHover();                                  // 清除悬停状态（重建列表后调用）2026.10.20
     void ApplyTinyFont();                               // 应用 1pt 极小字体压缩标签命中区 2026.10.20
     void ApplyTipFont();                                // Tooltip 放大到 11pt 并限宽换行 2026.10.20
+    void InitIconTip();                                 // 创建自管 tracking tooltip（替换 comctl 内建悬停管线）2026.10.23
     int  IconHitTest(CPoint a_pnt);                     // 按图标矩形精确命中（避开空标签区）2026.10.20
 protected:
+    void ShowIconTip(int a_iItem);                      // 程序化显示指定项 tooltip（TTM_TRACKACTIVATE 直显）2026.10.23
+    void HideIconTip();                                 // 隐藏 tooltip 2026.10.23
+    CImageList* CreateIconDragImage(int a_iItem);       // 自建拖动图像：被拖项 16x16 图标（真实抓取热点跟随光标）2026.10.27
+    void DragTrackPoint(CPoint a_pntClient);            // 拖动跟踪：图像贴光标+更新落点（消息/看护共用）2026.10.27
+    void FinishDrag(BOOL a_bDrop, CPoint a_pntClient);  // 拖动收尾统一入口（含拖放落点，幂等）2026.10.27
     CQuickToolDlg*  m_pOwner;
+    int             m_iGroupIdx;                        // 所属分组索引（-1 未设置）2026.10.26
     BOOL            m_bDragging;                        // 内部拖动排序进行中
+    BOOL            m_bDragCaptureLost;                 // 拖动中捕获被夺（看护定时器接管驱动）2026.10.27
+    BOOL            m_bDragEverLost;                    // 本次拖动曾失捕（粘性：抬起消息被别窗吃掉时看护就地收尾的依据）2026.10.27
     int             m_iDragItem;                        // 被拖动项索引
     int             m_iDropIndex;                       // 悬停目标项索引（-1 无效）
     CImageList*     m_pDragImage;
@@ -69,10 +90,18 @@ protected:
     BOOL            m_bHoverTracked;                    // 是否已注册 WM_MOUSELEAVE 跟踪 2026.10.20
     CFont           m_ftTiny;                           // 1pt 极小字体：压缩空标签命中区，防点击串行 2026.10.20
     CFont           m_ftTip;                            // Tooltip 11pt 字体 2026.10.20
+    CToolTipCtrl    m_tipIcon;                          // 自管 tooltip（tracking 模式）2026.10.23
+    TCHAR           m_szTipText[1024];                  // tooltip 文本固定缓冲（TRACKACTIVATE 显示期间 tooltip 直接读本缓冲，CString 重赋值会释放旧串致悬空指针崩溃，改固定缓冲永不过期 2026.10.28）
+    TOOLINFO        m_tiTip;                            // tracking 工具项 2026.10.23
+    int             m_iTipPendingItem;                  // 悬停稳定计时中的项（-1 无）2026.10.23
+    BOOL            m_bTipShown;                        // tooltip 当前是否显示 2026.10.23
+    CPoint          m_pntLastMouse;                     // 最近一次鼠标客户区坐标（tooltip 定位锚点，-1 表示尚无）2026.10.23
     afx_msg void OnMouseMove(UINT nFlags, CPoint point);
     afx_msg void OnLButtonDown(UINT nFlags, CPoint point);
     afx_msg void OnLButtonUp(UINT nFlags, CPoint point);
+    afx_msg void OnCaptureChanged(CWnd* pWnd);          // 拖动中被夺鼠标捕获：立即收尾拖动反馈 2026.10.27
     afx_msg void OnMouseLeave();                        // 鼠标离开清除悬停 2026.10.20
+    afx_msg void OnTimer(UINT_PTR nIDEvent);            // 悬停稳定计时显示 tooltip 2026.10.23
     afx_msg BOOL OnEraseBkgnd(CDC* pDC);                // 暗主题底色 2026.10.22
     afx_msg void OnNMCustomdraw(NMHDR* pNMHDR, LRESULT* pResult);   // 悬停高亮自绘 2026.10.20
     afx_msg void OnGetInfoTip(NMHDR* pNMHDR, LRESULT* pResult);
@@ -82,11 +111,13 @@ protected:
     DECLARE_MESSAGE_MAP()
 };
 
-// 图标区 OLE 拖放目标 2026.10.20
+// 图标区 OLE 拖放目标 2026.10.20（2026.10.26 起每组一个，带分组索引）
 class CMyIconDropTarget : public COleDropTarget {
 public:
     CMyIconDropTarget();
     void SetOwner(CQuickToolDlg* a_pOwner);
+    void SetGroupIdx(int a_iIdx);                       // 所属分组索引（放下入组）2026.10.26
+    void SetLastGroupMode(BOOL a_bLast);                // 末组模式：命中图标面板空闲区即入末组（v1.0.70）2026.10.29
 protected:
     virtual DROPEFFECT OnDragEnter(CWnd* pWnd, COleDataObject* pDataObject, DWORD dwKeyState, CPoint point);
     virtual DROPEFFECT OnDragOver(CWnd* pWnd, COleDataObject* pDataObject, DWORD dwKeyState, CPoint point);
@@ -94,6 +125,117 @@ protected:
     virtual BOOL OnDrop(CWnd* pWnd, COleDataObject* pDataObject, DROPEFFECT dropEffect, CPoint point);
 private:
     CQuickToolDlg* m_pOwner;
+    int            m_iGroupIdx;                         // 所属分组索引（-1 未设置）2026.10.26
+    BOOL           m_bLastGroup;                        // 末组模式（面板空闲区拖入用）2026.10.29
+};
+
+// 任务栏式窗口列表（树控件下方）2026.10.27：枚举当前系统全部可见顶层窗口（过滤与任务栏
+// 一致），逐行显示"窗口图标+窗口标题"；当前激活窗口呈选中态；单击条目激活对应窗口、
+// 再点已激活窗口则最小化（完全模拟任务栏点击逻辑）；与树之间为可上下拖动的竖向分隔条，
+// 高度持久化 Config.ini [General] WndListHeight
+// 显示行描述（FR-3 折叠态派生）2026.10.30：显示行 → 代表窗口/窗口组；行 lParam 恒存
+// hRep（组行=组首成员、单窗行=自身）；显示行（含组行）永远由 ApplyCollapseState 从
+// 窗口粒度数据派生，m_aOrder/[WndList] 持久化恒窗口粒度（Q6 缺省）
+struct QT_WND_ROW {
+    HWND hRep;      // 代表 hwnd：组行=组首成员（m_aOrder 中最靠前者）；单窗口行=自身
+    BOOL bGroup;    // TRUE=折叠组行
+};
+
+class CMyWndListCtrl : public CListCtrl {
+public:
+    CMyWndListCtrl();
+    void SetOwner(CQuickToolDlg* a_pOwner);
+    void Init();                                        // 字体/图像列表/单列（Create 成功后调用一次）
+    void Refresh();                                     // 重新枚举窗口并同步前台选中态（1s 周期+唤出即刷）
+    void HandleShellEvent(UINT a_uCode, HWND a_hWnd);   // Shell 钩子事件（HSHELL_REDRAW/FLASH）：已列窗口图标+标题行级就地刷新（消息驱动免轮询）2026.10.30
+    void AdjustColumnWidth();                           // 单列宽=客户区宽（布局时调用）
+protected:
+    static HICON GetWndSmallIcon(HWND a_hWnd);          // 取窗口小图标（WM_GETICON→GCLP→QUERYDRAGICON 兜底）
+    void LoadOrder();                                   // 读 Config.ini [WndList] 顺序键（稳定序基准）2026.10.28
+    void SaveOrder();                                   // 顺序落盘（拖拽落定/压缩时调用）2026.10.28
+    int  OrderRank(HWND a_hWnd);                        // hwnd 的稳定序位次（未登记=追加尾）2026.10.28
+    void BeginRowDrag(CPoint a_pnt);                    // 行内拖拽换位启动（捕获式，沿用图标区拖拽模式）2026.10.28
+    void ActivateRow(int a_iItem);                      // 行点击激活/最小化（抬起驱动，v1.0.70 缺陷②修复）2026.10.29
+    void DragTrackPoint(CPoint a_pntClient);            // 拖拽跟踪（落位指示+滚动；FR-1 拖出态转换）2026.10.28/10.30
+    void FinishDrag(BOOL a_bDrop);                      // 拖拽收尾（统一幂等入口）2026.10.28
+    HWND    RowHwnd(int a_iRow) const;                  // 显示行 → 代表 hwnd（组行=组首；越界 NULL）2026.10.30
+    int     HitNearestRow(CPoint a_pnt);                // 客户点按 y 吸附可见行（行空白段右键兜底，任务5）2026.10.31
+    CString WndExeKey(HWND a_hWnd);                     // hwnd→exe 全路径小写（带会话缓存，失败空）2026.10.30
+    BOOL    WndInGroup(HWND a_hWnd, HWND a_hRep);       // hwnd 是否属于 hRep 所在折叠组（同 exe 键）2026.10.30
+    void    ActivateWnd(HWND a_hWnd);                   // 激活/最小化共享路径（自 ActivateRow 抽取，实例菜单复用）2026.10.30
+    BOOL    IsWndActivated(HWND a_hWnd) const;          // 已激活判定（属主链+前台飘走兜底，Explorer 语义）2026.10.30
+    void    UpdateForeHighlight(HWND a_hFore);          // 前台校准（经组员映射：组内切前台高亮带指组行）2026.10.30
+    void    ApplySelection(int a_iRow);                 // 选中态收口（选中=当前任务行、其余清空；仅变化时发 LVM 防通知流量）2026.10.31
+    void    ApplyCollapseState();                       // 显示层派生：按 m_mapCollapsed 从窗口粒度序合成/重建显示行 2026.10.30
+    void    TrackInstanceMenu(int a_iRow);              // 组行悬停实例菜单（TPM_RETURNCMD→ActivateWnd）2026.10.30
+    void    CollectRecentDocs(const CString& a_sExe, CStringArray& a_aPaths);  // Recent 历史文档扫描（30s 缓存+100ms 预算）2026.10.30
+    BOOL    CreateWndDragImage(int a_iRow);             // FR-1 拖出拖拽像：行图标 16x16 单图列表 2026.10.30
+    void    FinishDragOut();                            // FR-1 拖出收尾：图标区落地/静默中止（零副作用）2026.10.30
+    void    KillHover();                                // 清悬停计时（悬停与拖拽互斥）2026.10.30
+    CString PidImageName(DWORD a_dwPid);                // pid→进程映像名原始大小写（Toolhelp32 快照带缓存，失败空）2026.10.31
+    void    EndSbDrag();                                // 滚动条拇指自绘拖动收尾（统一幂等：清标志+补挂起刷新）2026.10.31
+    void    SbDragTrack(CPoint a_pnt);                  // 自绘拖动 y→目标行→相对滚动 2026.10.31
+    BOOL    SbThumbRect(CRect& a_rcThumb) const;        // 竖滚动条拇指客户区矩形（自绘拖动命中/映射用）2026.10.31
+    CQuickToolDlg* m_pOwner;
+    CImageList m_ilWnd;                                 // 16x16 窗口小图标
+    BOOL       m_bImgCreated;                           // 图像列表是否已建
+    CMap<HWND,HWND,int,int> m_mapImg;                   // hwnd→图像索引缓存（防每次刷新重复取图标/爆列表）
+    CMap<HWND,HWND,CString,LPCTSTR> m_mapExe;           // hwnd→映像名小写缓存（折叠分组键，随死窗清理；空键=未解析不生效，每拍重试）2026.10.31
+    CFont      m_ftList;                                // 11pt 列表字体（界面新代码缺省）
+    HWND       m_hLastFore;                             // 上次同步时的前台窗口快照（无变化零流量 2026.10.28）
+    int        m_iForeIdx;                              // 前台窗口行索引（选择带纯自绘，零 LVM 状态消息）2026.10.28
+    CArray<HWND,HWND> m_aOrder;                         // 稳定序记忆（hwnd 首见位次；新窗追加、关闭压缩）2026.10.28
+    BOOL       m_bOrderDirty;                           // 顺序有变待落盘 2026.10.28
+    BOOL       m_bDragging;                             // 行内拖拽进行中 2026.10.28
+    int        m_iDragItem;                             // 被拖行索引 2026.10.28
+    int        m_iDropIndex;                            // 悬停落位行索引（-1 无效）2026.10.28
+    BOOL       m_bDragMoved;                            // 本次拖拽是否实际移动过（判定单击 vs 拖拽）2026.10.28
+    CPoint     m_pntDragStart;                          // 按下点（拖拽启动阈值判定）2026.10.28
+    CArray<QT_WND_ROW,QT_WND_ROW&> m_aRow;              // 显示行描述（与列表行一一对应）2026.10.30
+    CArray<HWND,HWND> m_aWndsPrev;                      // 上次窗口粒度快照（Refresh 比对基准，恒窗口粒度）2026.10.30
+    CStringArray m_aTitlesPrev;                         // 快照对应标题（重建显示行取词）2026.10.30
+    CMap<CString,LPCTSTR,BOOL,BOOL> m_mapCollapsed;     // exe 键→折叠态（会话级不落盘，Q5 缺省）2026.10.30
+    int        m_iHoverRow;                             // 悬停中的组行索引（-1 无）2026.10.30
+    BOOL       m_bInstMenuOpen;                         // 实例菜单模态打开中（定时器转为收起监视）2026.10.30
+    BOOL       m_bThumbDrag;                            // 拇指拖动中（FR-4：挂起重建式刷新防回弹）2026.10.30
+    BOOL       m_bSbDrag;                               // 拇指自绘拖动中（接管 WM_NCLBUTTONDOWN(HTVSCROLL)，2026.10.31）
+    int        m_iSbGrabOff;                            // 自绘拖动按下点相对拇指中心的 y 偏移（2026.10.31）
+    BOOL       m_bRefreshPending;                       // 拖动期挂起的刷新（松手补一次）2026.10.30
+    DWORD      m_dwThumbTick;                           // 最近一次 SB_THUMBTRACK 时刻（5s 自清基准）2026.10.30
+    BOOL       m_bDragOut;                              // FR-1 拖出列表进行中（粘性：置位后本次不回内）2026.10.30
+    CImageList m_ilDrag;                                // FR-1 拖出拖拽像（用后销毁）2026.10.30
+    CString    m_sRecentKey;                            // Recent 缓存键（exe 全路径）2026.10.30
+    DWORD      m_dwRecentTick;                          // Recent 缓存时刻（30s）2026.10.30
+    CStringArray m_aRecentCache;                        // Recent 缓存结果 2026.10.30
+    CMap<DWORD,DWORD,CString,LPCTSTR> m_mapPidName;     // pid→映像名快照缓存（分组键数据源，1s 失效）2026.10.31
+    DWORD      m_dwPidNameTick;                         // 快照构建时刻（>1000ms 重建）2026.10.31
+    afx_msg void OnLButtonDown(UINT nFlags, CPoint point);      // 记按下点+捕获（拖拽启动判定）2026.10.28
+    afx_msg void OnNcLButtonDown(UINT nHitTest, CPoint point);  // 滚动条拇指按下接管自绘拖动（2026.10.31）
+    afx_msg void OnMouseMove(UINT nFlags, CPoint point);        // 拖拽跟踪/组行悬停起算 2026.10.28/10.30
+    afx_msg void OnLButtonUp(UINT nFlags, CPoint point);        // 拖拽落定/单击路径 2026.10.28
+    afx_msg void OnCaptureChanged(CWnd* pWnd);                  // 捕获被夺收尾 2026.10.28
+    afx_msg void OnVScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar);  // FR-4 拇指拖动：置挂起标志+显式交回原生 wndproc 2026.10.30
+    afx_msg void OnTimer(UINT_PTR nIDEvent);                    // 组行悬停到点弹实例菜单/菜单开期光标监视 2026.10.30
+    afx_msg void OnNMRclick(NMHDR* pNMHDR, LRESULT* pResult);   // FR-2 右键菜单（关闭/运行/折叠+Recent 文档段）2026.10.30
+    afx_msg int OnMouseActivate(CWnd* pDesktopWnd, UINT nHitTest, UINT message); // 点击不激活本窗（任务栏语义）
+    afx_msg BOOL OnEraseBkgnd(CDC* pDC);                // 暗主题底色
+    afx_msg void OnNMCustomdraw(NMHDR* pNMHDR, LRESULT* pResult); // 暗主题文字色
+    DECLARE_MESSAGE_MAP()
+};
+
+// 图标区横向分组 2026.10.26：一条分组条（名称+上下拖动改组高度）+ 一块组内图标列表
+struct QT_ICON_GROUP {
+    CString             sName;              // 分组名（分组条显示，超宽自动截断省略号）
+    int                 iHeight;            // 保存的列表区高度（<=0=自动：末组铺满剩余/非末组用缺省高）
+    int                 iEff;               // 本次布局算得的有效高度（LayoutIconPanel 更新）
+    CMyIconListCtrl*    pList;              // 组内图标列表（每组建一个）
+    CImageList*         pImgs;              // 组内 16x16 图像列表
+    CMyIconDropTarget*  pDrop;              // 组内 OLE 拖放目标
+    HWND                hBar;               // 分组条窗口（自绘，右键菜单/双击改名）
+    CString             sDir;               // 组目录名（Icons\sDir\，分组归属唯一事实源）2026.10.31
+    CStringArray        aLnks;              // 组内 .lnk 路径（有序）
+    CUIntArray          aImgs;              // 组内项图像索引（与 aLnks 一一对应）
+    QT_ICON_GROUP(){ iHeight=0; iEff=0; pList=NULL; pImgs=NULL; pDrop=NULL; hBar=NULL; }
 };
 
 // OLE拖放目标 - 拖动文件到文件夹时高亮显示
@@ -119,8 +261,11 @@ private:
 class CQuickToolDlg : public CDialogEx
 {
 friend CMyDropTarget;
+friend CMyTreeCtrl;                                     // 树内部拖动读图标区矩形/回调加入高频区 2026.10.26
 friend CMyIconListCtrl;                                 // 图标区访问内部成员 2026.10.20
 friend CMyIconDropTarget;                               // 2026.10.20
+friend CMyWndListCtrl;                                  // 窗口列表点击调用 ForceWindowForeground 2026.10.27
+friend class CSysAreaWnd;                               // 系统区槽右键菜单读写 m_bCtxMenuOpen 收缩守卫 2026.10.31
 protected:                           
     void LoadConfig();
     void SaveConfig();
@@ -135,36 +280,83 @@ protected:
     void ClearIconList();                                   // 清空图标列表 2024.1.29
     void DealMouseMove();                                   // 处理鼠标移动 2024.1.30
     void RemoveSubtreePaths(HTREEITEM hNode);               // 递归移除子树路径
-    void RefreshTree(HTREEITEM hNode = NULL, const CString& sSelectPath = _T("")); // 刷新树（支持节点级）
+    void RefreshTree(HTREEITEM hNode = NULL, const CString& sSelectPath = _T("")); // 刷新树（支持节点级；手动全量刷新/改名仍用）
+    void RefreshTreeOneLevel(HTREEITEM a_hNode, const CString& a_sSelectPath = _T("")); // 单目录一层同步刷新（拖放链路：子目录展开态与已加载内容全保持，v1.0.89）2026.11.01
+    HTREEITEM InsertTreeNodeOneLevel(HTREEITEM a_hParent, const CString& a_sPath, HTREEITEM a_hAfter = NULL); // 单条目插树（差分补插共用，顶层带锚点段内保序，v1.0.89）2026.11.01
 
-    // 图标区 2026.10.20
+    // 图标区 2026.10.20（2026.10.26 起支持横向分组：分组条+组内列表，可增删改/拖高度/跨组拖放）
     void InitIconPanel();                                   // 初始化图标区控件与图像列表
-    void LayoutIconPanel();                                 // 按保存的宽度摆放图标区/分隔条/树控件
-    void LoadIconBar();                                     // 从 Icons 目录加载全部图标项
-    void AddIconItem(const CString& a_sLnkPath);            // 添加一个图标项（lnk 路径，图标无快捷方式箭头）
+    void LayoutIconPanel();                                 // 按保存的宽度摆放图标区/分隔条/树控件（含分组纵向堆叠）
+    void LoadIconBar();                                     // 从 Icons 目录与分组配置加载全部图标分组
+    int                 GetIconGroupCount();                // 分组数 2026.10.26
+    QT_ICON_GROUP*      GetIconGroup(int a_iIdx);           // 取分组（越界返回 NULL）
+    int                 GetIconGroupEffHeight(int a_iIdx);  // 分组当前有效高度（布局结果）
+    QT_ICON_GROUP*      AppendIconGroup(const CString& a_sName,int a_iHeight,const CString& a_sDir=_T(""));   // 追加分组（建全套控件；a_sDir 空=由组名净化生成并去重）2026.10.31
+    void RemoveIconGroup(int a_iIdx);                       // 删除分组（组内 .lnk 一并删除）
+    void ClearIconGroups();                                 // 销毁全部分组控件与数据
+    void CreateGroupCtrl(QT_ICON_GROUP* a_pGroup,int a_iIdx);   // 建：列表+图像列表+OLE目标+分组条
+    void DestroyGroupCtrl(QT_ICON_GROUP* a_pGroup);         // 毁：上述全套
+    void ResizeIconGroup(int a_iIdx,int a_iH);              // 拖分组条改组高度（增量向下方分组借/还）
+    int  HitIconGroup(CPoint a_pntScreen,BOOL a_bFreeFallback=TRUE); // 屏幕点命中的分组索引（条/列表，面板空闲区兜底入末组），-1 无；a_bFreeFallback=FALSE 关兜底（空闲区判定用）
+    BOOL ResolveIconDropTarget(CPoint a_pntScreen,int& a_riGroup,int& a_riIndex); // 屏幕点解析为图标拖放目标（组+组内序）
+    BOOL HitIconGroupFreeArea(CWnd* a_pWnd,CPoint a_pntClient);         // 控件客户点是否在图标面板空闲区（末组 OLE 放行用）2026.10.29
+    void SetAllGroupTooltips(BOOL a_bActive);               // 拖动期间整体停用/恢复全部分组+树的原生 tooltip（防夺捕获）2026.10.27
+    void ShowGroupMenu(int a_iGroup,CPoint a_pntScreen);    // 分组管理右键菜单（添加/重命名/删除）
+    void RenameIconGroup(int a_iIdx);                       // 弹输入框重命名分组
+    void SaveIconGroups();                                  // 分组定义持久化 Config.ini [IconBar]
+    static LRESULT CALLBACK GroupBarProc(HWND a_hWnd,UINT a_uMsg,WPARAM a_wParam,LPARAM a_lParam); // 分组条窗口过程
+    LRESULT OnGroupBarNotify(WPARAM wParam, LPARAM lParam); // 分组条通知（右键菜单/双击改名）2026.10.26
+    void AddIconItem(int a_iGroup,const CString& a_sLnkPath);   // 组内追加一个图标项（无箭头图标）
     BOOL GetShortcutIconLocation(const CString& a_sLnkPath, CString& a_sIconPath, int& a_iIconIndex); // 解析 lnk 图标位置 2026.10.21
     static HICON ExtractOneIcon(const CString& a_sFile, int a_iIconIndex);  // 按索引提取无叠加小图标 2026.10.21
-    void RemoveIconItem(int a_iIndex);                      // 删除一个图标项（含删除 .lnk）
-    void AddIconFromDrop(CStringArray& a_aFiles);           // 处理拖到图标区的文件（转快捷方式）
-    void MoveIconItem(int a_iFrom, int a_iTo);              // 图标项位置调整（数据+界面换位）
-    void SaveIconSort();                                    // 按当前显示顺序重命名 .lnk 持久化
-    void LaunchIcon(int a_iIndex);                          // 运行图标项指向的程序
+    void RemoveIconItem(int a_iGroup,int a_iIndex,BOOL a_bDeleteFile=TRUE); // 删除一个图标项（含删除 .lnk；a_bDeleteFile=FALSE 仅收列表，文件已另行移动）2026.10.27
+    void AddIconFromDrop(CStringArray& a_aFiles,int a_iGroup,int a_iIndex=-1);  // 处理拖到分组的文件（转快捷方式）；a_iIndex=-1 追加、有效值按序插入（FR-1 窗口列表拖出用）2026.10.20/10.30
+    CString GetGroupIconDir(int a_iGroup);                  // 组目录全路径（带尾 \，不存在则创建）2026.10.31
+    BOOL SafeMoveFile(LPCTSTR a_lpszFrom,LPCTSTR a_lpszTo); // MoveFile 校验+重试 3 次（瞬时占用）2026.10.31
+    BOOL QtDeleteToRecycleBin(LPCTSTR a_lpszPath);          // 删除文件/目录到回收站（可恢复，弃永久删）2026.10.31
+    int MigrateFlatIcons(CStringArray& a_aDirs,CStringArray& a_aItems); // 旧平铺结构一次性迁入组目录（残留自动重试）2026.10.31
+    static CString QtSanitizeDirName(const CString& a_sName); // 组名净化为合法目录名 2026.10.31
+    void MoveIconItem(int a_iFromGroup,int a_iFrom,int a_iToGroup,int a_iTo);  // 图标项换位（组内/跨组）
+    void SaveIconSort();                                    // 按当前分组顺序重命名 .lnk 持久化（含分组定义）
+    void LaunchIcon(int a_iGroup,int a_iIndex);             // 运行图标项指向的程序
+    BOOL LaunchExeAndWatch(const CString& a_sLaunch,const CString& a_sMatchExe);  // 启动并看护前台（自 LaunchIcon 抽取）：a_sLaunch=ShellExecute 启动对象（.lnk/exe），a_sMatchExe=pid 匹配用目标 exe（经 .lnk 启动时两者不同，防语义漂移）2026.10.30
+    static BOOL ResolveWndExePath(HWND a_hWnd,CString& a_sExe);  // 窗口→进程 exe 全路径（GetWindowThreadProcessId→OpenProcess→QueryFullProcessImageName；失败 FALSE）2026.10.30
+    static BOOL CloseWndSafe(HWND a_hWnd);                  // 安全关闭窗口：SendMessageTimeout(WM_CLOSE,SMTO_ABORTIFHUNG,2s)；失败（含 UIPI 拒绝）仅返 FALSE 2026.10.30
+    BOOL IsToggleDesktopScf(LPCTSTR a_lpszPath);            // 目标是否"显示桌面".scf（内容 [Taskbar]Command=ToggleDesktop）2026.10.30
+    void LaunchToggleDesktop();                             // 自实现显示桌面：首点最小化全部普通窗口、再点还原 2026.10.30
     static HWND FindMainWindowOfPid(DWORD a_dwPid);         // 取进程主可见顶层窗口 2026.10.21
-    static void ForceWindowForeground(HWND a_hWnd);         // 强制目标窗口到前台 2026.10.21
+    static void ForceWindowForeground(HWND a_hWnd, BOOL a_bKeepTopmost=FALSE); // 强制目标窗口到前台；a_bKeepTopmost=保持置顶带不回落（唤出主窗用）2026.10.21/10.23
     static UINT CALLBACK LaunchWatchThread(LPVOID a_pParam); // 后台轮询把目标主窗口置前 2026.10.21
-    LRESULT OnIconBarLaunch(WPARAM wParam, LPARAM lParam);  // 图标单击启动（延迟消息处理）2026.10.20
+    LRESULT OnIconBarLaunch(WPARAM wParam, LPARAM lParam);  // 图标单击启动（延迟消息处理，wParam=组|项）2026.10.20
+    LRESULT OnFirstShowRefresh(WPARAM wParam, LPARAM lParam);   // 首次显示后异步刷新树（避免同步刷拖慢首帧）2026.10.28
+    static UINT s_uMsgShellHook;                        // RegisterWindowMessage("SHELLHOOK")：任务栏同源窗口事件消息号 2026.10.30
+    LRESULT OnShellHook(WPARAM a_wParam, LPARAM a_lParam);  // Shell 钩子消息：转发窗口列表行级刷新（图标/标题变化）2026.10.30
     CString GetIconDir();                                   // 图标快捷方式目录（exe 同目录 Icons）
-    CString GetIconTip(int a_iIndex);                       // 图标项 Tooltip 文本（原目标信息）
+    CString GetIconTip(int a_iGroup,int a_iIndex);          // 图标项 Tooltip 文本（原目标信息）
     void SaveIconWidth();                                   // 保存图标区宽度
     BOOL IsStickRight();                                    // 窗口是否吸附在屏幕右缘（决定图标区在左还是在右）
     int GetStickEdge();                                     // 贴边判定：-1=贴左缘 1=贴右缘 0=未贴（收缩/唤出方向用）2026.10.22
-    void ShowIconMenu(int a_iIndex, CPoint a_pntClient);    // 图标区右键菜单 2026.10.20
-    void RebuildIconItems();                                // 按数据数组重建图标列表项 2026.10.20
+    void ShowIconMenu(int a_iGroup,int a_iIndex,CPoint a_pntClient);  // 图标区右键菜单（含分组管理项）
+    void RebuildGroupItems(QT_ICON_GROUP* a_pGroup);        // 按数据数组重建分组列表项 2026.10.26
     static LRESULT CALLBACK IconSplitterProc(HWND a_hWnd, UINT a_uMsg, WPARAM a_wParam, LPARAM a_lParam); // 分隔条窗口过程
+    static LRESULT CALLBACK TreeVSplitterProc(HWND a_hWnd,UINT a_uMsg,WPARAM a_wParam,LPARAM a_lParam); // 树↔窗口列表竖分隔条窗口过程 2026.10.27
+    void InitWndList();                                     // 创建树下方窗口列表+竖向分隔条 2026.10.27
+    void SaveWndListHeight();                               // 窗口列表高度持久化 [General]WndListHeight 2026.10.27
     int                 m_iIconMouseItem;                   // 图标区右键所在项索引 2026.10.20
+    int                 m_iIconMouseGroup;                  // 图标区右键所在分组索引 2026.10.26
     BOOL                m_bIconRight;                       // 图标区当前是否在右侧（镜像布局）2026.10.20
-    CUIntArray          m_aIconImgs;                        // 图标项在图像列表中的索引（与 m_aIconLnks 对应）2026.10.20
     CPoint              m_pntSplitLast;                     // 分隔条拖动的上一次鼠标屏幕坐标 2026.10.20
+    int                 m_iGroupDragIdx;                    // 正在拖动高度的分组索引（-1 无）2026.10.26
+    CPoint              m_pntGroupDragStart;                // 分组条拖动起始屏幕坐标 2026.10.26
+    int                 m_iGroupDragH0;                     // 分组条拖动起始有效高度 2026.10.26
+    CMyWndListCtrl      m_wndList;          // 树下方任务栏式窗口列表 2026.10.27
+    HWND                m_hVSplitter;       // 树↔窗口列表竖向分隔条 2026.10.27
+    int                 m_iWndListHeight;   // 窗口列表高度（持久化 [General]WndListHeight）2026.10.27
+    BOOL                m_bVSplitDrag;      // 竖向分隔条拖动中 2026.10.27
+    CPoint              m_pntVSplitLast;    // 竖向分隔条拖动的上一次鼠标屏幕坐标 2026.10.27
+    int                 m_iWndListTick;     // 窗口列表周期刷新计数（200ms×5≈1s）2026.10.27
+    CSysAreaWnd         m_wndSysArea;       // 主窗底部系统区带（托盘镜像+时钟，FR-5）2026.10.30
+    int                 m_iSysAreaH;        // 系统区高度（启动按主屏 DPI 算定一次：36 逻辑像素）2026.10.30
 
 // 构造
 public:
@@ -173,6 +365,10 @@ public:
     void HandleDropFiles(HDROP hDropInfo, CString sTargetDir);    // 处理拖放文件 2026.4.7
     HTREEITEM FindTreeItemByPath(CString sPath, HTREEITEM hParent = NULL);
     void MoveShortcutToFolder(CString sSourceFile, CString sTargetDir);  // 移动快捷方式到指定文件夹
+    void AddTreeItemToIconBar(CString a_sFilePath,int a_iGroup);  // 树节点拖放到分组：加入高频图标区（复用拖入逻辑）2026.10.26
+    BOOL HitTreeFolderDrop(CPoint a_pntScreen,HTREEITEM& a_rhFolder);     // 屏幕点命中树内文件夹节点（图标拖入树的目标探测）2026.10.27
+    void SetTreeDropHighlight(HTREEITEM a_hFolder);         // 树拖放目标高亮（TVIS_SELECTED；换目标先清旧，NULL 全清）2026.10.27
+    void MoveIconItemToTree(int a_iGroup,int a_iIndex,HTREEITEM a_hFolder); // 图标项移动到树文件夹（反向拖放：移 .lnk 并刷新树）2026.10.27
 
 // 对话框数据
 #ifdef AFX_DESIGN_TIME
@@ -193,13 +389,14 @@ protected:
 
     CMyTreeCtrl         m_tvwFolder;
     CMyDropTarget        m_dropTarget;       // OLE拖放目标
-    CMyIconListCtrl     m_lstIcons;         // 图标显示区 2026.10.20
-    CMyIconDropTarget   m_iconDropTarget;   // 图标区 OLE 拖放目标 2026.10.20
-    CImageList          m_ilIconImages;     // 图标区 32x32 图像列表 2026.10.20
+    CMyIconDropTarget    m_dropIconPanel;    // 图标区面板级 OLE 目标（空闲区入末组，v1.0.70）2026.10.29
+    CPtrArray           m_aIconGroups;      // 图标区分组（QT_ICON_GROUP*，横向分组堆叠）2026.10.26
+    CFont               m_ftGroupBar;       // 分组条 11pt 名称字体 2026.10.26
+    CRect               m_rcIconPanel;      // 图标区整体矩形（客户区坐标，布局时更新）2026.10.26
+    int                 m_iIconPanelFree;   // 图标区堆叠后底部空闲高度（末组/下方组到底后的增高来源）2026.10.26
     HWND                m_hSplitter;        // 可拖动分隔条 2026.10.20
     int                 m_iIconWidth;       // 图标区宽度（像素）2026.10.20
     BOOL                m_bSplitDrag;       // 分隔条拖动中 2026.10.20
-    CStringArray        m_aIconLnks;        // 图标项对应的 .lnk 路径（与列表项一一对应）2026.10.20
     //CImageList          m_imgList;      // 图标列表
     CStringArray        m_aViewPath;    // 需要显示的目录 2022.3.12
     CImageList          m_ilTreeImages;             // 树控件的图标
@@ -212,13 +409,28 @@ protected:
     CToolTipCtrl        m_tipCaption;   // 标题栏 tooltip 2026.10.21
     bool                m_bFirstShow;   // 第一次显示 2024.1.30
     HTREEITEM           m_hRightMouseItem;  // 鼠标右键选择的节点 2024.3.4
+    HTREEITEM           m_hTreeDropHi;      // 图标拖动悬停的树文件夹节点（放下目标高亮）2026.10.27
+    DWORD               m_dwFrontRetryTick; // 展开期置前组合拳上次执行时刻（600ms 限频防焦点争夺）2026.10.23
+    int                 m_iCoverStreak;     // 展开期主窗带内顶回连续失败拍数（≥3 时组合拳限频 600→300ms 收紧）2026.11.04 v1.0.101
+    int                 m_iCoverCalm;       // 遮挡压制快拍(timer 5)连续无遮挡拍数（≥10 回收快拍回常态 200ms 拍）v1.0.104
+    BOOL                m_bCoverFast;       // 遮挡压制快拍已布防（arm/disarm 日志只记沿）v1.0.104
+    BOOL                m_bAboutOpen;       // 关于窗模态打开中：门把手/边条唤出链全部挂起（防模态死锁）2026.10.29
+    BOOL                m_bDesktopShown;    // 处于"显示桌面"态（再点图标按清单还原被压窗口）2026.10.30
+    CArray<HWND,HWND>   m_aShownDesktopHwnds; // 显示桌面时被压下的窗口句柄清单 2026.10.30
+    DWORD               m_dwEdgeWakeTick;   // 贴边唤出时刻（保持期不收缩/伪离开忽略/保持期解除遮挡的基准）2026.10.27
+    DWORD               m_dwLastShrinkTick; // 最近一次贴边收缩时刻（防振荡闸：闸期内忽略再唤出）2026.10.28
+    DWORD               m_dwLastRebuildTick;// 最近一次图标分组控件重建时刻（限频≥1s 防高频销毁重建）2026.10.28
+    DWORD               m_dwTmeRearmTick;   // 上次 TME_LEAVE 重新武装时刻（≥200ms 限频，防伪回执风暴）2026.10.28
+    BOOL                m_bCtxMenuOpen;     // 上下文菜单弹出中：贴边收缩判定挂起（菜单光标在窗外=离开保持区，收缩会把菜单属主一并隐藏）2026.10.31
 
 
     // 生成的消息映射函数
     virtual BOOL OnInitDialog();
+    virtual BOOL PreTranslateMessage(MSG* pMsg);        // 任意鼠标按下收起折叠托盘/音量弹出窗（任务4）2026.10.31
     afx_msg void OnNcPaint();                       // NC 边框绘制（标题栏已并入客户区）
     afx_msg void OnNcCalcSize(BOOL bCalcValidRects, NCCALCSIZE_PARAMS* lpncsp); // 去系统标题栏 2026.10.21
     afx_msg LRESULT OnNcHitTest(CPoint point);      // 自绘标题栏拖动/按钮命中 2026.10.21
+    afx_msg int OnMouseActivate(CWnd* pDesktopWnd, UINT nHitTest, UINT message);  // 系统区带点击不激活主窗（FR-5.3 任务栏语义；子窗消息若经 DefWindowProc 上抛至此兜底）2026.10.30
     afx_msg void OnLButtonDown(UINT nFlags, CPoint point);  // 标题栏关闭钮点击
     afx_msg void OnMouseMove(UINT nFlags, CPoint point);    // 关闭钮悬停
     afx_msg void OnSysCommand(UINT nID, LPARAM lParam);
@@ -244,10 +456,16 @@ public:
     afx_msg void OnMove(int x,int y);
     afx_msg void OnTimer(UINT_PTR nIDEvent);
     void UpdateEdgeShrink();            // 贴边收缩状态机（隐藏主窗口+边条把手）2026.10.21
+    void ShrinkAtEdge();                // 贴边收缩统一收口：还原非置顶→隐藏→显边条→限频重建（记防振荡时刻）2026.10.28
+    BOOL IsCursorInEdgeKeepZone();      // 光标实测是否在贴边保持区（200ms 轮询与 WM_MOUSELEAVE 共用判据）2026.10.28
+    void ResetIconGroupsHidden();       // 收缩态重建图标分组控件（限频≥1s，防高频销毁重建）2026.10.28
     LRESULT OnEdgeBarNotify(WPARAM wParam, LPARAM lParam);  // 边条唤出通知（同步）2026.10.21
-    void ExpandAtEdge(int a_iX,int a_iY,int a_iW,int a_iH); // 贴边唤出展开：TOPMOST 置前不激活（全屏让位）2026.10.23
+    LRESULT OnSelfPunchTest(WPARAM wParam, LPARAM lParam);  // 前台拳节流自测钩子：外部 post WM_APP+310（wParam=次数，缺省 5）以「出拳→还原前台」连击 ForceWindowForeground，供 PUNCH/PUNCH-SKIP 日志取证；QTL_selftest.flag 无则零操作 2026.11.03
+    BOOL ExpandAtEdge(int a_iX,int a_iY,int a_iW,int a_iH); // 贴边唤出展开（FALSE=防振荡闸拦下未唤出）：原子显示+TOPMOST→可见补提→激活组合拳→遮挡校验重试（全屏让位）2026.10.23
     void EnsureMainTopmost(BOOL a_bAllow);  // 展开期主窗置顶维护（状态不符才动窗口）2026.10.23
-    void TrackMouseLeave();             // 注册主窗口 WM_MOUSELEAVE 2026.10.21
+    BOOL IsCoveredAbove();                 // 主窗上方是否有其它进程可见窗口遮挡（唤出校验/维护用，只信实测不信 API 返回值）2026.10.23
+    void EdgeLog(LPCTSTR a_szFmt,...);  // 贴边行为取证日志（exe 旁存在 QTL_log.flag 才启用，缺省零开销）2026.10.28
+    BOOL TrackMouseLeave();             // 注册主窗口 WM_MOUSELEAVE（≥200ms 限频防伪回执风暴，返回是否已武装）2026.10.21/10.28
     afx_msg void OnMouseLeave();        // 鼠标离窗→收缩 2026.10.21
     afx_msg void OnMenuAddPath();
     afx_msg void OnSize(UINT nType,int cx,int cy);
@@ -275,10 +493,14 @@ public:
     afx_msg void OnPopmenuIconDelete();                     // 图标区右键删除 2026.10.20
     afx_msg void OnPopmenuIconOpenFolder();                 // 图标区右键打开目标位置 2026.10.20
     afx_msg void OnPopmenuIconProperty();                   // 图标区右键修改属性（目标/路径/图标）2026.10.21
+    afx_msg void OnPopmenuGrpAdd();                         // 图标区分组右键：添加分组 2026.10.26
+    afx_msg void OnPopmenuGrpRename();                      // 图标区分组右键：重命名分组 2026.10.26
+    afx_msg void OnPopmenuGrpDelete();                      // 图标区分组右键：删除分组 2026.10.26
     afx_msg void OnMenuLangEnglish();   // 选择语言：English（切换界面语言+持久化）2026.10.22
     afx_msg void OnMenuLangChinese();   // 选择语言：简体中文（切换界面语言+持久化）
     afx_msg void OnMenuThemeLight();    // 选择主题：亮主题（切换界面主题+持久化）
     afx_msg void OnMenuThemeDark();     // 选择主题：暗主题（切换界面主题+持久化）
+    afx_msg void OnMenuSettings();      // 功能菜单：设置页（开机自动启动）2026.11.03
     //afx_msg void OnEnterMenuLoop(BOOL bIsTrackPopupMenu);
     //afx_msg void OnExitMenuLoop(BOOL bIsTrackPopupMenu);
 };

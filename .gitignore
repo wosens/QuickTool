@@ -20,3 +20,7 @@ debug.log
 .autodev/
 .codereview/
 .launcher/
+/RustRewriteAssessment.md
+/.review
+/QuickTool
+/02.编译验证.bat

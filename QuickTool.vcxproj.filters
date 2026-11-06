@@ -54,6 +54,18 @@
     <ClInclude Include="CAutoStick.h">
       <Filter>头文件</Filter>
     </ClInclude>
+    <ClInclude Include="SysAreaWnd.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="StartCatalog.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="StartMenuWnd.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="DlgSettings.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\..\..\Company\Project\40.三化\模块化\Sun Standard Class Library\Include\SunADO.h">
       <Filter>Include</Filter>
     </ClInclude>
@@ -141,6 +153,10 @@
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="EdgeBarWnd.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="SysAreaWnd.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="StartCatalog.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="StartMenuWnd.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="DlgSettings.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="..\..\..\..\Company\Project\40.三化\模块化\Sun Standard Class Library\Include\Src\SunControlExt.cpp">
       <Filter>Include\Src</Filter>
     </ClCompile>
