@@ -7,31 +7,36 @@
 // 任务3；v1.0.90 左键弹月历浮窗/右键直达日期时间设置页）。仿 CEdgeBarWnd 模式（STATIC 类+
 // MFC 子类化自绘）；不持久化任何配置（零新增键）；宿主异常时镜像段静默降级留空，时钟照常。
 
+#include "StartMenuWnd.h"     // CStartMenuWnd 开始菜单弹出窗（按值成员；仅前向声明 CSysAreaWnd，无环）；上移至顶部包含区（原夹在命中码宏区后，FR-8.5）2026.11.02/11.06
+
 class CQuickToolDlg;
 class CSysAreaWnd;                               // 前向声明（CCalFlyoutWnd 挂属主引用，公共区不依赖 x64）2026.11.01
 
 // 一枚托盘镜像图标（跨进程枚举所得）
+// POD 成员 NSDMI 零初始化（构造点另有 ZeroMemory 亦兼容——NSDMI 只是双保险，不改
+// 变既有路径行为，FR-8.2）2026.11.06
 struct QT_TRAY_ITEM {
-    HWND  hOwner;       // 回调宿主窗（dwData 解析；NULL=回调缺失走坐标兜底）
-    UINT  uID;          // 回调 uID
-    UINT  uMsg;         // 回调注册消息（Shell_NotifyIcon 契约）
-    HICON hIconSrc;     // 宿主图标句柄值（仅比对用，绝不 DestroyIcon）
-    HICON hIconOwn;     // CopyIcon 自有拷贝（销毁时 DestroyIcon；可为 NULL）
-    RECT  rcBtn;        // ToolbarWindow32 内按钮矩形（坐标转发兜底用）
+    HWND  hOwner=NULL;     // 回调宿主窗（dwData 解析；NULL=回调缺失走坐标兜底）
+    UINT  uID=0;           // 回调 uID
+    UINT  uMsg=0;          // 回调注册消息（Shell_NotifyIcon 契约）
+    HICON hIconSrc=NULL;   // 宿主图标句柄值（仅比对用，绝不 DestroyIcon）
+    HICON hIconOwn=NULL;   // CopyIcon 自有拷贝（销毁时 DestroyIcon；可为 NULL）
+    RECT  rcBtn={};        // ToolbarWindow32 内按钮矩形（坐标转发兜底用）
 };
 
-// 右段特殊槽命中码（HitSpecial 返回值）
-#define QT_HIT_NONE     0   // 无
-#define QT_HIT_CHEVRON  1   // 溢出展开钮（向下箭头）
-#define QT_HIT_POWER    2   // 电源
-#define QT_HIT_NETWORK  3   // 无线网
-#define QT_HIT_VOLUME   4   // 扬声器
-#define QT_HIT_START    5   // 开始按钮（v1.0.93；位于带最左，命中在 OnLButtonDown 首判不经 HitSpecial）
-
-#include "StartMenuWnd.h"     // CStartMenuWnd 开始菜单弹出窗（按值成员；仅前向声明 CSysAreaWnd，无环）2026.11.02
+// 右段特殊槽命中码（HitSpecial 返回值）；五宏改 enum 消除宏污染（使用点标识符不变，
+// 可获 switch 完整性检查，FR-8.3）2026.11.06
+enum QT_HIT_CODE {
+    QT_HIT_NONE     = 0,   // 无
+    QT_HIT_CHEVRON  = 1,   // 溢出展开钮（向下箭头）
+    QT_HIT_POWER    = 2,   // 电源
+    QT_HIT_NETWORK  = 3,   // 无线网
+    QT_HIT_VOLUME   = 4,   // 扬声器
+    QT_HIT_START    = 5,   // 开始按钮（v1.0.93；位于带最左，命中在 OnLButtonDown 首判不经 HitSpecial）
+};
 
 #ifdef _WIN64
-class CSysAreaWnd;                              // 前向声明（本类定义在 CVolFlyoutWnd 之后）
+// 重复的 CSysAreaWnd 前向声明已删（文件头已有一处，FR-8.4）2026.11.06
 struct IAudioEndpointVolume;   // COM 接口前向声明（定义在 mmdeviceapi.h，仅 SysAreaWnd.cpp 引用）
 
 // 一枚可用无线网络（wlanapi 枚举归并后）
@@ -68,12 +73,12 @@ private:
     BOOL  EnumNetworks();                       // 枚举可用网络填充 m_aNets（绑定-枚举-释放一次完成；服务不可用→空表+m_bSvcOff）
     void  DrawSignalBars(CDC* a_pDC, CRect a_rc, int a_iQuality, COLORREF a_crLit, COLORREF a_crDim);   // 信号条（5 根柱点亮的根数；柱色由调用侧传入：常态蓝灰/选择态白系）
     void  DrawLockGlyph(CDC* a_pDC, CRect a_rc, COLORREF a_crGlyph);    // 锁形（方体+弧梁，颜色由调用侧传入）
-    CSysAreaWnd*          m_pOwner;
+    CSysAreaWnd*          m_pOwner=nullptr;    // NSDMI 双保险（构造亦初始化，FR-8.2）2026.11.06
     CPoint                m_pntAnchor;         // 无线网槽中心（屏幕坐标）：OnTimer 槽内保持区
     CArray<QT_WLAN_NET,QT_WLAN_NET&> m_aNets;  // 热点集合（显示序：已连接优先、信号降序）
     CFont  m_ftFly;                             // 11pt 文本字体
     BOOL   m_bSvcOff;                           // WLAN 服务/接口不可用（空态文案区分）
-    int    m_iHoverRow;                         // 悬停行号（-1=无；v1.0.91）
+    int    m_iHoverRow=-1;                      // 悬停行号（-1=无；v1.0.91）；NSDMI 双保险（FR-8.2）2026.11.06
 };
 #endif // _WIN64
 
@@ -110,7 +115,7 @@ private:
     CRect TrackRect() const;                    // 滑道热区（含滑块活动带）
     CRect MuteRect() const;                     // 静音钮区
     void  DrawSpeakerGlyph(CDC* a_pDC, BOOL a_bMuted);  // 自绘喇叭+声波/红叉（无图标资源依赖）
-    CSysAreaWnd*          m_pOwner;
+    CSysAreaWnd*          m_pOwner=nullptr;    // NSDMI 双保险（FR-8.2）2026.11.06
     CPoint                m_pntAnchor;         // 扬声器槽中心（屏幕坐标）：OnTimer 外部按压判定的槽内保持区（2026.10.31）
     IAudioEndpointVolume* m_pAev;               // 主音量端点（开窗期持有，OnDestroy/析构释放）
     CFont  m_ftFly;                             // 11pt 读数字体

@@ -40,11 +40,12 @@
 #include "SunBase.h"
 
 
-typedef list<CString> CListString;
+#include <list>             // CListString 直接依赖 std::list，显式包含不再靠传递引入（FR-9.2）2026.11.06
+typedef std::list<CString> CListString;   // 基础类型显式 std:: 限定（FR-9.2）2026.11.06
 
 
 const CString DEF_APPLICATION_TITLE =_T("闪现");      // 软件名中文来源；英文模式经 QtAppTitle() 显示"QuickTool" 2026.10.22
-const CString DEF_APPLICATION_VER   =_T("v1.0.115");  // 保留 v 前缀，AboutVersionBadge 已 TrimLeft("vV") 适配 2026.10.22；v1.0.108=输入法弹窗让位闸（用户指令：快速窗口 Z 序不得调到输入法弹窗之上——v1.0.104 起的无条件带顶重申/出拳/压制会把主窗插到置顶带最前，盖住拼音候选/组合串窗，而输入法黑名单只挡了遮挡检测路径挡不住 z 提升动作本身；新增 QtImeHoldAbove：z 上方链有自家进程可见相交窗或 TOOLWINDOW|NOACTIVATE 类名族（ime/tsf/sopy/sogou/pinyin/tooltip）外来窗时本拍停火，EnsureMainTopmost 位补提/重申/出拳三闸+ExpandAtEdge 唤出瞬时拳两闸让位，检测计败照常，翻转记 MAIN-TOP ime-hold 行）2026.11.05；v1.0.109=让位闸第二受害窗+组合串直查（用户实报：搜索框输中文时输入法窗仍被快速窗口遮住——主窗重申带顶会把 owned 开始菜单弹出窗一并拖到输入法窗之上，且弹出窗被拖离主窗后 z 链/类名族启发式对外来 pid 未知类名 IME 全失灵；QtImeHoldAbove 扩双参：z 链判定对主窗+弹出窗矩形各跑一遍（QtImeHoldVictim），并上 QtImeCompActive 直问输入上下文——本线程焦点窗属本进程且组合串非空即让位，与类名/pid 无关）2026.11.05；v1.0.110=exe文件图标改为quicktool.ico（Windows取资源ID最小ICON作exe文件图标，原IDI_ICON2=133老图标split1.ico<IDR_MAINFRAME=143永久抢占；resource.h图标ID重排133→144/134→145、_APS 144→146（两图标全工程零代码引用），rc图标声明按ID升序重排IDR_MAINFRAME置首，版本五处同步）2026.11.05；v1.0.111=让位闸主动修复+下方链+软预持（用户复报「还是会遮住」实测定谳：真实搜狗候选窗为非 TOPMOST 自管窗，显示时插到非置顶带顶——开菜单早于输字，弹出窗已被重申拖到带内最前，候选窗落在弹出窗「下方」，v1.0.109 上方链判据对此失明、组合串直查只撑停火，已形成的遮挡持续；QtImeHoldVictim 补下方链 GW_HWNDNEXT 可见相交输入法族窗取证并交沉窗句柄、下链位判据放宽 TOOLWINDOW||NOACTIVATE（真实候选窗可点击常无 NOACTIVATE 位）；新增 QtImeSinkBelow 主动沉窗=确认被遮方向时以 hwndInsertAfter=候选窗把自家窗沉到其正下（只动自家窗避 err5，解除后重申链自动复位）；新增 QtImeSoftHold 软预持=本进程窗持焦且 ImmGetOpenStatus 开启即五闸停火（候选窗随时随首键到场，拖顶于未然，英文态零影响）；EnsureMainTopmost/ExpandAtEdge 两拳/边条 EnsureTopmost 统一接线，QtImeHoldAbove 改非 static 入 stdafx.h 声明）2026.11.05
+const CString DEF_APPLICATION_VER   =_T("v1.0.117");  // 版本串（详细改版史以 readme.txt 为准，本行不赘述）2026.11.06
 CString QtAppTitle();  // 按当前语言返回软件名：英文"QuickTool"/中文"闪现"（主窗标题/标题栏 tooltip/关于窗共用）2026.10.22
 BOOL QtThreadInMenuMode();  // 本线程是否处于 TrackPopupMenu 菜单模态（可见 #32768 菜单窗在场检测，v1.0.106 换判据防 GUI_INMENUMODE 残留冻死置顶维护）：模态循环期间 WM_TIMER 照常分发，置顶维护入口据此冻结 z 序操作（实现在 QuickToolDlg.cpp）
 HWND QtFindCoveringWnd(HWND a_hSelf,int a_iMinW,int a_iMinH);   // v1.0.107 遮挡方取证：z 序上方第一个构成真实遮挡的他人窗（NULL=无遮挡；跳过规则与遮挡检测同源，相交阈值参数化主窗 8x8/边条 2x2；实现在 QuickToolDlg.cpp）

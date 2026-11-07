@@ -117,15 +117,9 @@ bool CBrowseForFolder::SelectFolder()
 			m_szSelected[0] = _T('\0');
 		}
 
-		LPMALLOC pMalloc;
-		//Retrieve a pointer to the shell's IMalloc interface
-		if (SUCCEEDED(SHGetMalloc(&pMalloc)))
-		{
-			// free the PIDL that SHBrowseForFolder returned to us.
-			pMalloc->Free(pidl);
-			// release the shell's IMalloc interface
-			(void)pMalloc->Release();
-		}
+		// 无条件 CoTaskMemFree 释放 PIDL（替代废弃 SHGetMalloc/IMalloc 样板——
+		// 原实现失败分支不释放即泄漏）2026.11.06
+		::CoTaskMemFree(pidl);
 	}
 	else
 	{
@@ -173,7 +167,7 @@ void CBrowseForFolder::SetSelection(const CString& strPath) const
 	if (m_hwnd == NULL)
 		return;
 
-	(void)SendMessage(m_hwnd, BFFM_SETSELECTION, TRUE, (DWORD_PTR)(LPCTSTR)strPath);
+	(void)SendMessage(m_hwnd, BFFM_SETSELECTION, TRUE, reinterpret_cast<DWORD_PTR>(static_cast<LPCTSTR>(strPath)));
 }
 
 void CBrowseForFolder::SetStatusText(const CString& strText) const
@@ -181,17 +175,17 @@ void CBrowseForFolder::SetStatusText(const CString& strText) const
 	if (m_hwnd == NULL)
 		return;
 
-	(void)SendMessage(m_hwnd, BFFM_SETSTATUSTEXT, NULL, (DWORD_PTR)(LPCTSTR)strText);
+	(void)SendMessage(m_hwnd, BFFM_SETSTATUSTEXT, NULL, reinterpret_cast<DWORD_PTR>(static_cast<LPCTSTR>(strText)));
 }
 
 int __stdcall CBrowseForFolder::BrowseCallbackProc(HWND hwnd, UINT uMsg, LPARAM lParam, LPARAM lpData)
 {
-	CBrowseForFolder* pbff = (CBrowseForFolder*)lpData;
+	CBrowseForFolder* pbff = reinterpret_cast<CBrowseForFolder*>(lpData);
 	pbff->m_hwnd = hwnd;
 	if (uMsg == BFFM_INITIALIZED)
 		pbff->OnInit();
 	else if (uMsg == BFFM_SELCHANGED)
-		pbff->OnSelChanged((LPCITEMIDLIST)lParam);
+		pbff->OnSelChanged(reinterpret_cast<LPCITEMIDLIST>(lParam));
 	
 	return 0;
 }

@@ -1,4 +1,4 @@
-// InputBox.cpp : implementation file
+// DlgInputBox.cpp : implementation file
 //
 
 #include "stdafx.h"
@@ -26,7 +26,8 @@ CInputBox::CInputBox(CString ATitle,CString ACaption,CString* AInputData,CWnd* p
     m_sCaption  =ACaption;
     m_pInputData=AInputData;
 
-    m_sInputData=*m_pInputData;
+    ASSERT(m_pInputData!=NULL);              // 调用方须传有效缓冲；空则跳过读写不崩（FR-2.4）2026.11.06
+    if(m_pInputData) m_sInputData=*m_pInputData;
 
     m_bOK   =FALSE;
 }
@@ -68,8 +69,8 @@ void CInputBox::OnOK()
 {
 	m_bOK=TRUE;
 
-    UpdateData(TRUE);
-    *m_pInputData=m_sInputData;
+    if(!UpdateData(TRUE)) return;               // DDX 校验失败：不写回不关窗（FR-2.5）2026.11.06
+    if(m_pInputData) *m_pInputData=m_sInputData;
 	
 	CDialog::OnOK();
 }

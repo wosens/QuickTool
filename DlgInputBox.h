@@ -4,7 +4,7 @@
 #if _MSC_VER > 1000
 #pragma once
 #endif // _MSC_VER > 1000
-// InputBox.h : header file
+// DlgInputBox.h : header file
 //
 
 /////////////////////////////////////////////////////////////////////////////
@@ -16,7 +16,7 @@ private:
     BOOL        m_bOK;
     CString     m_sCaption;
     CString     m_sTitle;
-    CString*    m_pInputData;
+    CString*    m_pInputData;   // 非拥有观察指针：调用方输入缓冲，不负责释放；空指针安全（构造/OnOK 判空跳过读写，FR-2.4）2026.11.06
 public:
 	CInputBox(CString ATitle,CString ACaption,CString* AInputData,CWnd* pParent = NULL);   // standard constructor
 

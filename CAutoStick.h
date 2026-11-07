@@ -26,12 +26,14 @@ public:
     CStickWindow();
     virtual ~CStickWindow(){};
     virtual bool Assign(const CIDItemBase& AOther){     // 拷贝函数(不能设为纯虚方法，否则 ID 不能被设值)
-        CStickWindow* pOther=(CStickWindow*)&AOther;
+        const CStickWindow* pOther=dynamic_cast<const CStickWindow*>(&AOther);   // 安全下行动态转型：非本类实例拒拷（原 C 风格强转去 const 无检查，FR-3.8）2026.11.06
+        if(!pOther) return false;
+        CIDItem::Assign(AOther);                        // 基类先拷 ID（原漏调：经 CItemList::Assign 拷列表时 ID 语义丢失，FR-3.7）2026.11.06
         m_rOrig=pOther->m_rOrig;
         m_rCurr=pOther->m_rCurr;
-        m_bShink=pOther->m_bShink;
-        m_bShinked=pOther->m_bShinked;
-        m_bMoveing=pOther->m_bMoveing;
+        m_bShrink=pOther->m_bShrink;
+        m_bShrinked=pOther->m_bShrinked;
+        m_bMoving=pOther->m_bMoving;
         m_bFirst=pOther->m_bFirst;
         m_szOrig=pOther->m_szOrig;
         m_hWnd=pOther->m_hWnd;
@@ -49,9 +51,9 @@ public:
 protected:
     CRect m_rOrig;      // 原始的大小和位置(只能是正常状态) 2022.3.10
     CRect m_rCurr;      // 当前的大小和位置(有可能是缩小后的状态，也有可能是正常状态) 2022.3.10
-    bool  m_bShink;     // 是否处于缩小状态 2022.3.10
-    bool  m_bShinked;   // 是否已经缩小 2022.3.10
-    bool  m_bMoveing;   // 正在移动窗口 2022.3.10
+    bool  m_bShrink;    // 是否处于缩小状态 2022.3.10（拼写订正原 m_bShink，FR-3.10）
+    bool  m_bShrinked;  // 是否已经缩小 2022.3.10（原 m_bShinked）
+    bool  m_bMoving;    // 正在移动窗口 2022.3.10（原 m_bMoveing）
     bool  m_bFirst;     // 第一次调整窗口 2022.3.12
     CSize m_szOrig;     // 原始窗口大小  2022.3.12
     HWND  m_hWnd;       // 窗口句柄
@@ -64,6 +66,8 @@ public:
     CAutoStick();
     virtual ~CAutoStick();
 
+    // 所有权约定（FR-3.9）2026.11.06：a_pWindow 由内部 CItemList 接管——析构经
+    // CItemList::~CItemList→Clear→DelItem 统一 delete；调用方 new 后移交，勿自行 delete。
     virtual void AddWindow(CStickWindow* a_pWindow);
     virtual void OnTimer();
     virtual void OnMove(int a_iX,int a_iY);

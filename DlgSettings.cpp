@@ -12,20 +12,19 @@ static BOOL QtAutoStartOn(){
     BOOL bOn=FALSE;
     HKEY hKey=NULL;
     if(::RegOpenKeyEx(HKEY_CURRENT_USER,QT_RUN_KEY,0,KEY_QUERY_VALUE,&hKey)!=ERROR_SUCCESS) return FALSE;
-    DWORD dwType=0,dwCb=0;
-    if(::RegQueryValueEx(hKey,QT_RUN_VAL,NULL,&dwType,NULL,&dwCb)==ERROR_SUCCESS
-        && (dwType==REG_SZ || dwType==REG_EXPAND_SZ) && dwCb>=sizeof(TCHAR)){
-        TCHAR* szVal=new TCHAR[dwCb/sizeof(TCHAR)+1];     // 值长未知：按返回 cb 足量分派
-        DWORD dwRead=dwCb;
-        if(::RegQueryValueEx(hKey,QT_RUN_VAL,NULL,NULL,(LPBYTE)szVal,&dwRead)==ERROR_SUCCESS){
-            szVal[dwRead/sizeof(TCHAR)]=_T('\0');         // 二次查询防无 NUL 结尾
-            CString sVal=szVal;
-            sVal.Trim(_T(" \""));                          // 去引号/空白（自启值标准带引号防空格路径）
-            TCHAR szExe[MAX_PATH];
-            DWORD dwLen=::GetModuleFileName(NULL,szExe,MAX_PATH);
-            if(dwLen>0 && dwLen<MAX_PATH) bOn=(sVal.CompareNoCase(szExe)==0);
-        }
-        delete[] szVal;
+    // RegGetValue+RRF_RT_REG_SZ 一步完成展开读回：REG_EXPAND_SZ 值自动展开后按 REG_SZ
+    // 返回（旧实现 RegQueryValueEx 原样读不展开，带 %...% 的自启值与 exe 绝对路径永
+    // 不相等→勾选态误判）；栈缓冲替代裸 new[]/delete[]，无泄漏路径（FR-2.8/2.9）2026.11.06
+    TCHAR szVal[MAX_PATH*2];
+    DWORD dwCb=sizeof(szVal);
+    if(::RegGetValue(hKey,NULL,QT_RUN_VAL,RRF_RT_REG_SZ,NULL,szVal,&dwCb)==ERROR_SUCCESS
+        && dwCb>=sizeof(TCHAR)){
+        szVal[dwCb/sizeof(TCHAR)-1]=_T('\0');       // RegGetValue 带回结尾 NUL，越界防御再钉一道
+        CString sVal=szVal;
+        sVal.Trim(_T(" \""));                          // 去引号/空白（自启值标准带引号防空格路径）
+        TCHAR szExe[MAX_PATH];
+        DWORD dwLen=::GetModuleFileName(NULL,szExe,MAX_PATH);
+        if(dwLen>0 && dwLen<MAX_PATH) bOn=(sVal.CompareNoCase(szExe)==0);
     }
     ::RegCloseKey(hKey);
     return bOn;
@@ -70,8 +69,10 @@ void CDlgSettings::OnOK(){
                     (const BYTE*)(LPCTSTR)sVal,(sVal.GetLength()+1)*sizeof(TCHAR))==ERROR_SUCCESS);
             }
         }else{
-            ::RegDeleteValue(hKey,QT_RUN_VAL);    // ERROR_FILE_NOT_FOUND 亦视为已达成
-            bOk=TRUE;
+            // 删 Run 值：仅成功/值本就不在视为达成，其余失败弹错可重试（旧实现忽略
+            // 返回值直接置成功，权限/占用类失败被静默吞掉）（FR-2.7）2026.11.06
+            LSTATUS lRet=::RegDeleteValue(hKey,QT_RUN_VAL);
+            bOk=(lRet==ERROR_SUCCESS || lRet==ERROR_FILE_NOT_FOUND);
         }
         ::RegCloseKey(hKey);
     }

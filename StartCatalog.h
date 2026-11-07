@@ -36,7 +36,8 @@ struct QT_APP_ITEM {
     FILETIME ftLast;       // 最近启动时间（0=从未；来自 Recent 记录）
     int     iLaunchCnt;    // 累计启动次数
     BYTE    byKind;        // QT_APP_KIND
-    HICON   hIcon;         // 惰性缓存图标（NULL=未提取；FreeIcons 统一销毁，绝不重复销毁）
+    HICON   hIcon;         // 惰性缓存图标（NULL=未提取；FreeIcons 统一销毁，绝不重复销毁）；
+                            // 浅拷贝共享句柄：所有权归 m_aPool 池内条目，拷贝件不得 DestroyIcon（CArray 需拷贝语义，禁拷贝不可行，FR-7.3）2026.11.06
 
     QT_APP_ITEM(){
         ZeroMemory(&ftLast,sizeof(ftLast));
@@ -68,7 +69,7 @@ public:
     void LoadRecent();                              // 读 Config.ini [RecentApps]（懒加载幂等）
     void SaveRecent();                              // 脏标记置位才写（整节重建回写，[WndList] 先例）
     void FlushIfDirty();                            // 主帧防抖入口：距上次写盘 ≥10s 且脏才落盘
-    int  RecentCount() const { return (int)m_aRecent.GetSize(); }   // 最近记录条数（AC-8 用）
+    int  RecentCount() const { return (int)m_aRecent.GetSize(); }   // 最近记录条数（AC-8 用）；前置条件：不触发懒加载——先调 LoadRecent/EnsureIndex 或任何 HasRecent/DeleteRecent 等入口后计数才准确（FR-7.2 注记）2026.11.06
     BOOL HasRecent(LPCTSTR a_lpszKey);              // 该去重键是否有最近记录（快速窗口右键「删除」灰显判定）2026.11.04
     BOOL DeleteRecent(LPCTSTR a_lpszKey);           // 删除一条最近记录（池内同键 ftLast/次数清零+立即落盘）2026.11.04
     void ClearRecent();                             // 清空全部最近记录（全池 ftLast/次数清零+立即落盘）2026.11.04

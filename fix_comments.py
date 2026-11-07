@@ -1,17 +1,44 @@
 # -*- coding: utf-8 -*-
+"""QuickToolDlg.cpp 一次性乱码注释修复脚本（管线重构版 2026.11.06，任务 ed7887e1 FR-10）。
+
+原版缺陷（FR-10.1/10.2/10.3）：
+  1) 按字节行切分拼回（\r 残留 → \r\r\n）；
+  2) 仅替换行重编码 UTF-8、其余行保留备份原字节 → GBK 备份输出整文件乱码；BOM 无条件前置 → 双 BOM；
+  3) 按行号盲写，无原行内容校验。
+重构管线：整文件解码（BOM→UTF-8，否则 GBK）→ CRLF 归一 → 行级替换（附原行 ASCII 片段
+校验，不命中告警并汇总打印，绝不盲写）→ 按原行尾风格重组 → 原编码回写（写前查重 BOM）。
+用法：python fix_comments.py [输入文件] [输出文件]（缺省用下方历史路径；受控样例验证
+请显式传临时目录路径，勿对工程源文件重跑——fixes 行号基于 2026 年修复时的备份快照）。
+"""
 import sys
 sys.stdout.reconfigure(encoding='utf-8')
 
-path_backup = r'E:\wosens\Programs\VisualC++\MyProgram\QuickTool\QuickToolDlg - 副本.cpp'
-path_main = r'E:\wosens\Programs\VisualC++\MyProgram\QuickTool\QuickToolDlg.cpp'
+PATH_BACKUP_DEFAULT = r'E:\wosens\Programs\VisualC++\MyProgram\QuickTool\QuickToolDlg - 副本.cpp'
+PATH_MAIN_DEFAULT = r'E:\wosens\Programs\VisualC++\MyProgram\QuickTool\QuickToolDlg.cpp'
+
+path_backup = sys.argv[1] if len(sys.argv) > 1 else PATH_BACKUP_DEFAULT
+path_main = sys.argv[2] if len(sys.argv) > 2 else PATH_MAIN_DEFAULT
 
 with open(path_backup, 'rb') as f:
     data = f.read()
 
-# Detect line ending
-use_crlf = b'\r\n' in data[:500]
-lines = data.split(b'\n')
-print(f'Backup lines: {len(lines)}, CRLF: {use_crlf}')
+# ---- FR-10.2 整体解码：BOM→UTF-8（记下曾带 BOM），否则先 GBK、失败再 UTF-8 ----
+if data.startswith(b'\xef\xbb\xbf'):
+    text = data[3:].decode('utf-8')            # 去 BOM 解码，输出时再按原样补一次
+    enc_name, had_bom = 'utf-8', True
+else:
+    try:
+        text = data.decode('gbk')
+        enc_name, had_bom = 'gbk', False
+    except UnicodeDecodeError:
+        text = data.decode('utf-8')
+        enc_name, had_bom = 'utf-8', False
+
+# ---- FR-10.1 行尾归一：按文本行处理，输出按原风格重组 ----
+use_crlf = '\r\n' in text[:500]
+text = text.replace('\r\n', '\n').replace('\r', '\n')   # 归一（含孤立 CR）
+lines = text.split('\n')
+print(f'Backup lines: {len(lines)}, CRLF: {use_crlf}, encoding: {enc_name}, BOM: {had_bom}')
 
 # Build fixes as {line_num(1-based): utf8_str}
 fixes = {}
@@ -84,14 +111,14 @@ fixes[488] = '// 运行程序并且等待返回 2021.9.3'
 fixes[501] = '//         printf(_T("HaoZipC 程序启动失败,确认%s是存在的可执行程序。"),a_sProgram));'
 # Line 510
 fixes[510] = '函数功能：创建一个快捷方式文件到指定路径'
-# Line 511
-fixes[511] = '函数2参数：'
-# Line 512
-fixes[512] = 'lpszFileName    目标文件，aNULL表示当前进程的EXE文件。'
+# Line 511  （FR-10.4 笔误修正：'函数2参数：'→'函数参数：'）
+fixes[511] = '函数参数：'
+# Line 512  （FR-10.4 笔误修正：'aNULL表示'→'NULL表示'）
+fixes[512] = 'lpszFileName    目标文件，NULL表示当前进程的EXE文件。'
 # Line 513
 fixes[513] = 'lpszLnkFileDir  快捷方式目录，可为NULL。'
-# Line 514
-fixes[514] = 'lpszLnkFileName 快捷方式名，aNULL表示EXE文件名。'
+# Line 514  （FR-10.4 笔误修正：'aNULL表示'→'NULL表示'）
+fixes[514] = 'lpszLnkFileName 快捷方式名，NULL表示EXE文件名。'
 # Line 515
 fixes[515] = 'wHotkey         为0表示不设置快捷键'
 # Line 516
@@ -193,25 +220,60 @@ fixes[889] = '// 以快捷方式打开并返回该快捷方式指向的文件名
 # Line 898
 fixes[898] = '            // CString 转换为 LPCOLESTR'
 
-# Apply fixes
-fixed = 0
-for line_num, new_text in fixes.items():
-    idx = line_num - 1
-    if idx < len(lines):
-        lines[idx] = new_text.encode('utf-8')
-        fixed += 1
 
-print(f'Applied {fixed} fixes out of {len(fixes)}')
+def extract_anchor(sText):
+    """FR-10.3：从替换文案提取稳定的 ASCII 片段作为原行校验锚点。
 
-# Rejoin with consistent line endings
-if use_crlf:
-    content = b'\r\n'.join(lines)
-else:
-    content = b'\n'.join(lines)
+    原备份的乱码行中，中文已损坏不可比对，但代码/日期/英文标识等 ASCII 字节未变，
+    取新文案中最长的一段 ≥4 字符 ASCII 串做锚点；无可用锚点返回 None（该行跳过校验，
+    汇总单独计数——乱码注释行本就无稳定原文可比）。
+    """
+    sBest, sCur = '', ''
+    for ch in sText:
+        if ord(ch) < 128:
+            sCur += ch
+        else:
+            if len(sCur) > len(sBest): sBest = sCur
+            sCur = ''
+    if len(sCur) > len(sBest): sBest = sCur
+    sBest = sBest.strip()
+    return sBest if len(sBest) >= 4 else None
 
-# Write with UTF-8 BOM
+
+# ---- FR-10.3 行级替换：附原行锚点校验，不命中告警并汇总，绝不盲写 ----
+iFixed, iMissed, iNoAnchor, iOutOfRange = 0, 0, 0, 0
+aMissed = []
+for iLineNum, sNewText in sorted(fixes.items()):
+    iIdx = iLineNum - 1
+    if iIdx >= len(lines):
+        iOutOfRange += 1
+        aMissed.append(f'  line {iLineNum}: OUT OF RANGE (file has {len(lines)} lines)')
+        continue
+    sAnchor = extract_anchor(sNewText)
+    if sAnchor is None:
+        iNoAnchor += 1                             # 无稳定 ASCII 锚点：跳过校验（乱码注释行）
+    elif sAnchor not in lines[iIdx]:
+        iMissed += 1
+        aMissed.append(f'  line {iLineNum}: anchor mismatch, expected fragment {sAnchor!r}, actual: {lines[iIdx][:60]!r}')
+        continue                                  # 校验不命中：不写，告警
+    lines[iIdx] = sNewText
+    iFixed += 1
+
+print(f'Applied {iFixed} fixes out of {len(fixes)} '
+      f'(missed {iMissed}, no-anchor {iNoAnchor}, out-of-range {iOutOfRange})')
+if aMissed:
+    print('--- validation warnings (nothing written for these lines) ---')
+    print('\n'.join(aMissed))
+
+# ---- FR-10.1 按原行尾风格重组 ----
+sContent = ('\r\n' if use_crlf else '\n').join(lines)
+
+# ---- FR-10.2 原编码回写：统一整体编码，写前查重 BOM ----
+bOut = sContent.encode(enc_name)
+if had_bom and not bOut.startswith(b'\xef\xbb\xbf'):
+    bOut = b'\xef\xbb\xbf' + bOut                  # 原带 BOM 才补，且只补一次（防双 BOM）
 with open(path_main, 'wb') as f:
-    f.write(b'\xef\xbb\xbf' + content)
+    f.write(bOut)
 
 print(f'Written to {path_main}')
-print(f'Total lines: {len(lines)}')
+print(f'Total lines: {len(lines)}, encoding: {enc_name}, BOM: {had_bom}')

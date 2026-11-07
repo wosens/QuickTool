@@ -29,6 +29,10 @@
 #include "stdafx.h"
 #include "TrayIcon.h"
 
+// 4996（GetVersion 等已否决 API）压制移入本 .cpp：原置于 TrayIcon.h 泄漏给包含方（FR-5.7）2026.11.06
+#pragma warning(push)
+#pragma warning(disable: 4996)
+
 #ifdef _DEBUG
 #define new DEBUG_NEW
 #undef THIS_FILE
@@ -57,6 +61,7 @@ CTrayIcon::CTrayIcon(CWnd* pWnd, UINT uCallbackMessage, LPCTSTR szToolTip,
 BOOL CTrayIcon::Create(CWnd* pWnd, UINT uCallbackMessage, LPCTSTR szToolTip, 
                        HICON icon, UINT uID)
 {
+    memset(&m_tnd, 0, sizeof(m_tnd));   // 统一清零：带参构造不再携带随机字段直传 Shell（FR-5.2）2026.11.06
     // this is only for Windows 95 (or higher)
     VERIFY(m_bEnabled = ( GetVersion() & 0xff ) >= 4);
     if (!m_bEnabled) return FALSE;
@@ -68,8 +73,8 @@ BOOL CTrayIcon::Create(CWnd* pWnd, UINT uCallbackMessage, LPCTSTR szToolTip,
     //Make sure we avoid conflict with other messages
     ASSERT(uCallbackMessage >= WM_USER);
 
-    //Tray only supports tooltip text up to 64 characters
-    ASSERT(_tcslen(szToolTip) <= 64);
+    //Tray tooltip 长度上限 = szTip 实际容量（128 TCHAR），不再用旧 64/260 口径（FR-5.3）2026.11.06
+    ASSERT(szToolTip != NULL && _tcslen(szToolTip) < _countof(m_tnd.szTip));
 
     // load up the NOTIFYICONDATA structure
     m_tnd.cbSize = sizeof(NOTIFYICONDATA);
@@ -78,7 +83,7 @@ BOOL CTrayIcon::Create(CWnd* pWnd, UINT uCallbackMessage, LPCTSTR szToolTip,
     m_tnd.hIcon  = icon;
     m_tnd.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     m_tnd.uCallbackMessage = uCallbackMessage;
-    _tcscpy_s(m_tnd.szTip,260, szToolTip);
+    _tcscpy_s(m_tnd.szTip,_countof(m_tnd.szTip), szToolTip);   // 260 越界隐患改实容量（FR-5.3）2026.11.06
 
     // Set the tray icon
     VERIFY(m_bEnabled = Shell_NotifyIcon(NIM_ADD, &m_tnd));
@@ -140,6 +145,7 @@ BOOL CTrayIcon::SetIcon(HICON hIcon)
 BOOL CTrayIcon::SetIcon(LPCTSTR lpszIconName)
 {
     HICON hIcon = AfxGetApp()->LoadIcon(lpszIconName);
+    if (hIcon == NULL) return FALSE;    // 加载失败不再拿 NULL 去 NIM_MODIFY（FR-5.6）2026.11.06
 
     return SetIcon(hIcon);
 }
@@ -147,6 +153,7 @@ BOOL CTrayIcon::SetIcon(LPCTSTR lpszIconName)
 BOOL CTrayIcon::SetIcon(UINT nIDResource)
 {
     HICON hIcon = AfxGetApp()->LoadIcon(nIDResource);
+    if (hIcon == NULL) return FALSE;    // 同上（FR-5.6）2026.11.06
 
     return SetIcon(hIcon);
 }
@@ -154,6 +161,7 @@ BOOL CTrayIcon::SetIcon(UINT nIDResource)
 BOOL CTrayIcon::SetStandardIcon(LPCTSTR lpIconName)
 {
     HICON hIcon = LoadIcon(NULL, lpIconName);
+    if (hIcon == NULL) return FALSE;    // 同上（FR-5.6）2026.11.06
 
     return SetIcon(hIcon);
 }
@@ -161,6 +169,7 @@ BOOL CTrayIcon::SetStandardIcon(LPCTSTR lpIconName)
 BOOL CTrayIcon::SetStandardIcon(UINT nIDResource)
 {
     HICON hIcon = LoadIcon(NULL, MAKEINTRESOURCE(nIDResource));
+    if (hIcon == NULL) return FALSE;    // 同上（FR-5.6）2026.11.06
 
     return SetIcon(hIcon);
 }
@@ -182,7 +191,7 @@ BOOL CTrayIcon::SetTooltipText(LPCTSTR pszTip)
     if (!m_bEnabled) return FALSE;
 
     m_tnd.uFlags = NIF_TIP;
-    _tcscpy_s(m_tnd.szTip,260, pszTip);
+    _tcscpy_s(m_tnd.szTip,_countof(m_tnd.szTip), pszTip);   // 260 越界隐患改实容量（FR-5.3）2026.11.06
 
     return Shell_NotifyIcon(NIM_MODIFY, &m_tnd);
 }
@@ -214,10 +223,12 @@ BOOL CTrayIcon::SetNotificationWnd(CWnd* pWnd)
     //Make sure Notification window is valid
     ASSERT(pWnd && ::IsWindow(pWnd->GetSafeHwnd()));
 
+    // Shell 不接受 NIM_MODIFY 换通知窗：先删图标→改 hWnd→按完整标志重加（FR-5.4）2026.11.06
+    Shell_NotifyIcon(NIM_DELETE, &m_tnd);
     m_tnd.hWnd = pWnd->GetSafeHwnd();
-    m_tnd.uFlags = 0;
+    m_tnd.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
 
-    return Shell_NotifyIcon(NIM_MODIFY, &m_tnd);
+    return Shell_NotifyIcon(NIM_ADD, &m_tnd);
 }
 
 CWnd* CTrayIcon::GetNotificationWnd() const
@@ -250,21 +261,25 @@ LRESULT CTrayIcon::OnTrayNotification(WPARAM wParam, LPARAM lParam)
         CPoint pos;
         GetCursorPos(&pos);
         ::SetForegroundWindow(m_tnd.hWnd);  
-        ::TrackPopupMenu(pSubMenu->m_hMenu, 0, pos.x, pos.y, 0, m_tnd.hWnd, NULL);
+        ::TrackPopupMenu(pSubMenu->m_hMenu, TPM_LEFTALIGN | TPM_RIGHTBUTTON, pos.x, pos.y, 0, m_tnd.hWnd, NULL);   // flags+WM_NULL 收尾（KB135788，FR-5.5）2026.11.06
+        ::PostMessage(m_tnd.hWnd, WM_NULL, 0, 0);
 
         //pSubMenu->TrackPopupMenu(TPM_LEFTALIGN | TPM_RIGHTBUTTON, pos.x, pos.y, this, NULL);
         menu.DestroyMenu();
     } 
     else if (LOWORD(lParam) == WM_LBUTTONDBLCLK) 
     {
-        //if (!menu.LoadMenu(m_tnd.uID)) return 0;
-        //if (!(pSubMenu = menu.GetSubMenu(0))) return 0;
+        if(!m_tnd.uID) return 0;                              // 未加载菜单绝不取项发命令（FR-5.1）2026.11.06
+        if (!menu.LoadMenu(m_tnd.uID)) return 0;
+        if (!(pSubMenu = menu.GetSubMenu(0))) return 0;
 
         // double click received, the default action is to execute first menu item
+        // 顶层首项是弹出菜单：取子菜单首项命令 ID（原 menu.GetMenuItemID(0) 返回 -1 发非法命令）
         ::SetForegroundWindow(m_tnd.hWnd);
-        ::SendMessage(m_tnd.hWnd, WM_COMMAND, menu.GetMenuItemID(0), 0);
+        ::SendMessage(m_tnd.hWnd, WM_COMMAND, pSubMenu->GetMenuItemID(0), 0);
         menu.DestroyMenu();
     }
 
     return 1;
 }
+#pragma warning(pop)

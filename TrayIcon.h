@@ -5,8 +5,6 @@
 #ifndef _INCLUDED_TRAYICON_H_
 #define _INCLUDED_TRAYICON_H_
 
-#pragma warning(disable: 4996)
-
 
 /////////////////////////////////////////////////////////////////////////////
 // CTrayIcon window
@@ -21,11 +19,11 @@ public:
 
 // Operations
 public:
-	BOOL Enabled() { return m_bEnabled; }
-	BOOL Visible() { return !m_bHidden; }
+	BOOL Enabled() const { return m_bEnabled; }   // 补 const（FR-5.9）2026.11.06
+	BOOL Visible() const { return !m_bHidden; }
 
 	//Create the tray icon
-	int Create(CWnd* pWnd, UINT uCallbackMessage, LPCTSTR szTip, HICON icon, UINT uID);
+	BOOL Create(CWnd* pWnd, UINT uCallbackMessage, LPCTSTR szTip, HICON icon, UINT uID);   // 返回类型统一 BOOL（FR-5.8）2026.11.06
 
 	//Change or retrieve the Tooltip text
 	BOOL    SetTooltipText(LPCTSTR pszTooltipText);

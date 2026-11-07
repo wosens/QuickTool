@@ -12,7 +12,7 @@ public:
 	CDlgPathManage(CStringArray* a_pPath,CWnd* pParent = NULL);   // 标准构造函数
 	virtual ~CDlgPathManage();
 
-    CStringArray*    m_pPath;
+    CStringArray*    m_pPath;   // 非拥有观察指针：宿主路径表，不拷贝不负责释放；空则禁用确定/删除按钮（FR-2.1）2026.11.06
 
 
 // 对话框数据

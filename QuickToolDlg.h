@@ -137,8 +137,8 @@ private:
 // hRep（组行=组首成员、单窗行=自身）；显示行（含组行）永远由 ApplyCollapseState 从
 // 窗口粒度数据派生，m_aOrder/[WndList] 持久化恒窗口粒度（Q6 缺省）
 struct QT_WND_ROW {
-    HWND hRep;      // 代表 hwnd：组行=组首成员（m_aOrder 中最靠前者）；单窗口行=自身
-    BOOL bGroup;    // TRUE=折叠组行
+    HWND hRep=NULL;     // 代表 hwnd：组行=组首成员（m_aOrder 中最靠前者）；单窗口行=自身；NSDMI 默认初始化（FR-6.11）2026.11.06
+    BOOL bGroup=FALSE;  // TRUE=折叠组行；NSDMI 同上
 };
 
 class CMyWndListCtrl : public CListCtrl {
@@ -224,6 +224,8 @@ protected:
 };
 
 // 图标区横向分组 2026.10.26：一条分组条（名称+上下拖动改组高度）+ 一块组内图标列表
+// 指针成员所有权（FR-6.10）2026.11.06：pList/pImgs/pDrop/hBar 归 CQuickToolDlg——
+// CreateGroupCtrl 建/DestroyGroupCtrl 毁一一配对，~CQuickToolDlg 经 ClearIconGroups 兜底全清。
 struct QT_ICON_GROUP {
     CString             sName;              // 分组名（分组条显示，超宽自动截断省略号）
     int                 iHeight;            // 保存的列表区高度（<=0=自动：末组铺满剩余/非末组用缺省高）
@@ -305,7 +307,7 @@ protected:
     void RenameIconGroup(int a_iIdx);                       // 弹输入框重命名分组
     void SaveIconGroups();                                  // 分组定义持久化 Config.ini [IconBar]
     static LRESULT CALLBACK GroupBarProc(HWND a_hWnd,UINT a_uMsg,WPARAM a_wParam,LPARAM a_lParam); // 分组条窗口过程
-    LRESULT OnGroupBarNotify(WPARAM wParam, LPARAM lParam); // 分组条通知（右键菜单/双击改名）2026.10.26
+    LRESULT OnGroupBarNotify(WPARAM a_wParam, LPARAM a_lParam);   // 分组条通知（右键菜单/双击改名；参数 a_ 前缀 FR-6.13）2026.10.26
     void AddIconItem(int a_iGroup,const CString& a_sLnkPath);   // 组内追加一个图标项（无箭头图标）
     BOOL GetShortcutIconLocation(const CString& a_sLnkPath, CString& a_sIconPath, int& a_iIconIndex); // 解析 lnk 图标位置 2026.10.21
     static HICON ExtractOneIcon(const CString& a_sFile, int a_iIconIndex);  // 按索引提取无叠加小图标 2026.10.21
@@ -328,7 +330,7 @@ protected:
     static void ForceWindowForeground(HWND a_hWnd, BOOL a_bKeepTopmost=FALSE); // 强制目标窗口到前台；a_bKeepTopmost=保持置顶带不回落（唤出主窗用）2026.10.21/10.23
     static UINT CALLBACK LaunchWatchThread(LPVOID a_pParam); // 后台轮询把目标主窗口置前 2026.10.21
     LRESULT OnIconBarLaunch(WPARAM wParam, LPARAM lParam);  // 图标单击启动（延迟消息处理，wParam=组|项）2026.10.20
-    LRESULT OnFirstShowRefresh(WPARAM wParam, LPARAM lParam);   // 首次显示后异步刷新树（避免同步刷拖慢首帧）2026.10.28
+    LRESULT OnFirstShowRefresh(WPARAM a_wParam, LPARAM a_lParam);   // 首次显示后异步刷新树（避免同步刷拖慢首帧；参数 a_ 前缀 FR-6.13）2026.10.28
     static UINT s_uMsgShellHook;                        // RegisterWindowMessage("SHELLHOOK")：任务栏同源窗口事件消息号 2026.10.30
     LRESULT OnShellHook(WPARAM a_wParam, LPARAM a_lParam);  // Shell 钩子消息：转发窗口列表行级刷新（图标/标题变化）2026.10.30
     CString GetIconDir();                                   // 图标快捷方式目录（exe 同目录 Icons）
@@ -390,7 +392,7 @@ protected:
     CMyTreeCtrl         m_tvwFolder;
     CMyDropTarget        m_dropTarget;       // OLE拖放目标
     CMyIconDropTarget    m_dropIconPanel;    // 图标区面板级 OLE 目标（空闲区入末组，v1.0.70）2026.10.29
-    CPtrArray           m_aIconGroups;      // 图标区分组（QT_ICON_GROUP*，横向分组堆叠）2026.10.26
+    CTypedPtrArray<CPtrArray, QT_ICON_GROUP*> m_aIconGroups;   // 图标区分组（CTypedPtrArray 替代 CPtrArray void*，类型安全，FR-6.12）2026.10.26/11.06
     CFont               m_ftGroupBar;       // 分组条 11pt 名称字体 2026.10.26
     CRect               m_rcIconPanel;      // 图标区整体矩形（客户区坐标，布局时更新）2026.10.26
     int                 m_iIconPanelFree;   // 图标区堆叠后底部空闲高度（末组/下方组到底后的增高来源）2026.10.26
@@ -459,8 +461,8 @@ public:
     void ShrinkAtEdge();                // 贴边收缩统一收口：还原非置顶→隐藏→显边条→限频重建（记防振荡时刻）2026.10.28
     BOOL IsCursorInEdgeKeepZone();      // 光标实测是否在贴边保持区（200ms 轮询与 WM_MOUSELEAVE 共用判据）2026.10.28
     void ResetIconGroupsHidden();       // 收缩态重建图标分组控件（限频≥1s，防高频销毁重建）2026.10.28
-    LRESULT OnEdgeBarNotify(WPARAM wParam, LPARAM lParam);  // 边条唤出通知（同步）2026.10.21
-    LRESULT OnSelfPunchTest(WPARAM wParam, LPARAM lParam);  // 前台拳节流自测钩子：外部 post WM_APP+310（wParam=次数，缺省 5）以「出拳→还原前台」连击 ForceWindowForeground，供 PUNCH/PUNCH-SKIP 日志取证；QTL_selftest.flag 无则零操作 2026.11.03
+    LRESULT OnEdgeBarNotify(WPARAM a_wParam, LPARAM a_lParam);  // 边条唤出通知（同步；参数 a_ 前缀 FR-6.13）2026.10.21
+    LRESULT OnSelfPunchTest(WPARAM a_wParam, LPARAM a_lParam);  // 前台拳节流自测钩子（参数 a_ 前缀 FR-6.13）：外部 post WM_APP+310（wParam=次数，缺省 5）以「出拳→还原前台」连击 ForceWindowForeground，供 PUNCH/PUNCH-SKIP 日志取证；QTL_selftest.flag 无则零操作 2026.11.03
     BOOL ExpandAtEdge(int a_iX,int a_iY,int a_iW,int a_iH); // 贴边唤出展开（FALSE=防振荡闸拦下未唤出）：原子显示+TOPMOST→可见补提→激活组合拳→遮挡校验重试（全屏让位）2026.10.23
     void EnsureMainTopmost(BOOL a_bAllow);  // 展开期主窗置顶维护（状态不符才动窗口）2026.10.23
     BOOL IsCoveredAbove();                 // 主窗上方是否有其它进程可见窗口遮挡（唤出校验/维护用，只信实测不信 API 返回值）2026.10.23

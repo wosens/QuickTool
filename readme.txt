@@ -1,5 +1,5 @@
-﻿版本：v1.0.115
-累计编译：115
+﻿版本：v1.0.117
+累计编译：117
 
 
 
@@ -225,3 +225,5 @@
 [2026-11-05] Rust 重写可行性评估报告（纯文档，零代码改动，不升编译号） - RustRewriteAssessment.md
 2026.11.06
 最近程序区无图标位置右键菜单：区内空白也弹（删除项空键禁用、清空保留），程序区外不弹 - StartMenuWnd.cpp
+[2026-11-06] 帮助与 readme.md 全面更新（任务栏管理/托盘区/快速窗口等），英文兜底文本同步，版本 v1.0.116 - Execute\Help.txt Execute\Help_en.txt QuickToolDlg.cpp readme.md stdafx.h QuickTool.rc readme.txt
+[2026-11-06] 静态审查 60 条缺陷修复：贴边收缩假几何/托盘双击非法命令/fix_comments.py CRLF 与编码/HDROP 与 COM 泄漏/日志三入口竞态/多显示器出屏误判/树占位节点判空/注册表废弃 API/命名与死代码清理等（台账 .autodev/tasks/ed7887e1/changelog.md），版本 v1.0.117 - QuickTool.cpp DlgSettings.cpp CAutoStick.cpp CAutoStick.h EdgeBarWnd.cpp EdgeBarWnd.h TrayIcon.cpp TrayIcon.h QuickToolDlg.cpp QuickToolDlg.h DlgInputBox.cpp DlgInputBox.h DlgPathManage.cpp DlgPathManage.h BrowseForFolder.cpp StartCatalog.h SysAreaWnd.h stdafx.h fix_comments.py QuickTool.rc

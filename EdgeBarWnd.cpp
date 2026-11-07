@@ -55,22 +55,24 @@ void CEdgeBarWnd::AlignToWindow(CWnd* a_pOwner){
     a_pOwner->GetWindowRect(&rcWin);
     int iScreenWidth=GetScreenWidth();
     int iScreenHeight=GetScreenHeight();
-    // 主窗口左右缘哪个更贴近屏幕边缘就贴哪侧（容差 8 像素，与贴边判定一致）
+    // 主窗口左右缘哪个更贴近屏幕边缘就贴哪侧（容差 8 像素，与贴边判定一致）；
+    // 两缘都不贴时保持原侧（此时主窗口不会收缩）——原实现无条件 m_bLeft=bNearLeft，
+    // 与注释不符且默认归右，改为真保持原侧，iX 随实际侧别（FR-4.2）2026.11.06
     BOOL bNearLeft =(rcWin.left<=8);
     BOOL bNearRight=(rcWin.right>=iScreenWidth-8);
-    m_bLeft=bNearLeft;                          // 两缘都不贴时保持原侧（此时主窗口不会收缩）
+    if(bNearLeft) m_bLeft=TRUE;
+    else if(bNearRight) m_bLeft=FALSE;
     int iX;
-    if(bNearLeft){
+    if(m_bLeft){
         iX=0;                                   // 左缘：边条紧贴左缘，热区向屏幕内
     }else{
         iX=iScreenWidth-QT_EDGEBAR_W;           // 右缘：紧贴右缘
     }
     int iY=rcWin.top;
     if(iY<0) iY=0;
-    if(iY>iScreenHeight-QT_EDGEBAR_W) iY=iScreenHeight-QT_EDGEBAR_W;
     int iH=rcWin.Height();
     if(iH<10) iH=10;
-    if(iY>iScreenHeight-iH) iY=iScreenHeight-iH;
+    if(iY>iScreenHeight-iH) iY=iScreenHeight-iH;    // 纵向夹取统一以条高 iH（原误用宽度常量 QT_EDGEBAR_W 的死夹取已删，FR-4.3）2026.11.06
     SetWindowPos(NULL,iX,iY,QT_EDGEBAR_W,iH,SWP_NOZORDER|SWP_NOACTIVATE);
 }
 

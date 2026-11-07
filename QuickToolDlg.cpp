@@ -62,6 +62,22 @@ BOOL CreateShortcut(CString sPath, CString sLinkPath);  // 创建快捷方式（
 // 用于定位"闪/消失"的具体翻转源；交付版不放假旗标文件即整链静默
 static FILE*     g_fpEdgeLog=NULL;      // 日志文件句柄（QTL_LogOpen 打开）
 static BOOL      g_bEdgeLogTried=FALSE; // 是否已做过启用判定（只判一次）
+// 三写入口互斥锁（FR-6.3）2026.11.06：主线程 EdgeLog/QtEdgeBarLog 与看护线程
+// （LaunchWatchThread→QtWatchPunchSafe→QtPunchLog）并发写同一 FILE*，判定+写+fflush
+// 整段持锁——防 QTL_LogOpen 双判皆真双开句柄覆盖泄漏与两线程行撕裂。进程静态对象于
+// CRT 单线程初始化期构造/退出析构，免初始化竞态与句柄泄漏；无旗标常态走快路径不进锁
+class CQtLogMutex{
+public:
+    CQtLogMutex(){ ::InitializeCriticalSection(&m_cs); }
+    ~CQtLogMutex(){ ::DeleteCriticalSection(&m_cs); }
+    void Lock(){ ::EnterCriticalSection(&m_cs); }
+    void Unlock(){ ::LeaveCriticalSection(&m_cs); }
+private:
+    CRITICAL_SECTION m_cs;      // 纯 Win32 轻量临界区（取证日志专用，不引 MFC 同步头）
+};
+static CQtLogMutex g_lockEdgeLog;            // QTL 日志三写入口共用互斥（FR-6.3）
+
+// 调用方须已持 g_lockEdgeLog（首判在各写入口内加锁后进行）
 static void QTL_LogOpen(){
     g_bEdgeLogTried=TRUE;
     TCHAR szExe[MAX_PATH];
@@ -77,11 +93,28 @@ static void QTL_LogOpen(){
     if(_tfopen_s(&g_fpEdgeLog,szLog,_T("a"))!=0) g_fpEdgeLog=NULL;  // 打不开也不影响主流程
 }
 
+// 写入口统一收口（FR-6.3）2026.11.06：无锁快路径读已判定标志（BOOL 对齐读原子、只
+// 0→1 单向翻转）→未判先持锁补判/开文件→常态（无旗标）直接 FALSE 不进锁（NFR-7）；
+// 返回 TRUE=已持锁且句柄可写，调用方写完 fflush 后必须 g_lockEdgeLog.Unlock()
+static BOOL QtEdgeLogEnter(){
+    if(!g_bEdgeLogTried){
+        g_lockEdgeLog.Lock();
+        if(!g_bEdgeLogTried) QTL_LogOpen();
+        g_lockEdgeLog.Unlock();
+    }
+    if(!g_fpEdgeLog) return FALSE;
+    g_lockEdgeLog.Lock();
+    if(!g_fpEdgeLog){                          // 理论不可达（句柄只开不关），双判防御
+        g_lockEdgeLog.Unlock();
+        return FALSE;
+    }
+    return TRUE;
+}
+
 // 贴边行为取证日志 2026.10.28：前缀=时刻+光标+自身可见/TOPMOST+前台窗口（句柄/进程号），
 // 后接调用方事件文本。仅 exe 旁存在 QTL_log.flag 时有输出，交付环境整链静默零开销
 void CQuickToolDlg::EdgeLog(LPCTSTR a_szFmt,...){
-    if(!g_bEdgeLogTried) QTL_LogOpen();
-    if(!g_fpEdgeLog) return;
+    if(!QtEdgeLogEnter()) return;               // 首判+持锁收口（FR-6.3）2026.11.06
     SYSTEMTIME st;
     GetLocalTime(&st);
     POINT pnt={0,0};
@@ -98,6 +131,7 @@ void CQuickToolDlg::EdgeLog(LPCTSTR a_szFmt,...){
     va_end(aArgs);
     _ftprintf_s(g_fpEdgeLog,_T("\n"));
     fflush(g_fpEdgeLog);
+    g_lockEdgeLog.Unlock();                     // 写序列收尾放锁（FR-6.3）2026.11.06
 }
 
 // ==================== 界面语言/主题（"选择语言/选择主题"菜单实现）2026.10.22 ====================
@@ -898,6 +932,7 @@ void CMyIconListCtrl::OnDropFiles(HDROP hDropInfo) {
         }
         m_pOwner->AddIconFromDrop(aFiles, m_iGroupIdx);
     }
+    ::DragFinish(hDropInfo);                    // 系统拖放句柄用毕即释放（原漏即每次拖放泄一个 HDROP，FR-6.1）2026.11.06
 }
 
 // 右键：命中图标弹项菜单（含分组管理项）；点空白处弹分组管理菜单 2026.10.20/10.26
@@ -984,24 +1019,52 @@ BOOL CMyIconDropTarget::OnDrop(CWnd* pWnd, COleDataObject* pDataObject, DROPEFFE
 }
 
 
-// 英文帮助兜底文本（与 Execute\Help_en.txt 内容保持一致；英文模式下该文件缺失时
+// 英文帮助兜底文本（与 Execute\Help_en.txt 内容保持一致（逐行同文）；英文模式下该文件缺失时
 // 关于窗"使用说明"直接使用，保证英文界面不露中文）2026.10.22
 static LPCTSTR g_aQtHelpEn[]={
     _T("Welcome to QuickTool"),
     _T(""),
-    _T("1. Open Windows File Explorer"),
+    _T("QuickTool is a desktop enhancement tool: the new version almost fully replaces the Windows taskbar and Start menu - quick app launching, window management, system tray, volume / network / clock, app search and recent apps, all in an edge-docked, fully portable window."),
     _T(""),
-    _T("2. Drag the programs you want to launch quickly from File Explorer onto the QuickTool window, and QuickTool will automatically turn them into shortcuts"),
+    _T("1. App launching: directory tree + icon groups"),
+    _T("1) Open Windows File Explorer and drag the programs you want (exe / shortcuts / folders) onto the QuickTool window; they are turned into shortcuts automatically."),
+    _T("2) You can also add existing folders via \"Manage Folders\" on the title bar menu; contents are shown as a categorized directory tree."),
+    _T("3) To the left of the tree is the icon area: frequently used apps in horizontal groups; a single click launches the app and forces its window to the front."),
+    _T("4) Icons can be dragged within a group, across groups, or between the tree and the icon area. Right-click an icon to launch, delete, open the target location or view properties. Groups can be added, renamed and resized by dragging their edge."),
     _T(""),
-    _T("3. You can also add a folder to QuickTool, so that all programs inside that folder can be launched quickly"),
+    _T("2. Edge dock"),
+    _T("Drag the main window to the left / right screen edge and it shrinks into a 6-pixel edge bar that takes no desktop space. Move the mouse near the bar and the main window flashes back instantly (without stealing focus; it steps aside when you click elsewhere, and yields to exclusive fullscreen apps)."),
     _T(""),
+    _T("3. Taskbar management: window list"),
+    _T("The running-window list below the tree is your new taskbar:"),
+    _T("1) Click an entry to activate its window; click the foreground window again to minimize it."),
+    _T("2) Multiple windows of the same app collapse into one group; hover the group row to pick an instance from the popup menu."),
+    _T("3) Drag entries to reorder (order is remembered); drag an entry out of the list to create a shortcut."),
+    _T("4) Right-click an entry: close / run a new instance / collapse-expand / open the program location / copy path, plus a recent-apps section at the bottom of the menu."),
+    _T("5) Drag the separator above the list to adjust its height."),
+    _T(""),
+    _T("4. System tray area (bottom of the main window)"),
+    _T("1) Leftmost is the Start slot: click it to open the Quick Window (see the next section)."),
+    _T("2) To its right, system tray icons are mirrored live; left / right-click behavior matches the real system tray."),
+    _T("3) The overflow button (down arrow) expands tray icons hidden by the system."),
+    _T("4) System triple (x64 build): power (opens the system power menu); Wi-Fi (lists nearby hotspots and connects directly, right-click opens network settings); speaker (volume slider and mute, right-click opens sound settings)."),
+    _T("5) The two-line clock at the far right: click for a month calendar, right-click to open date/time settings."),
+    _T(""),
+    _T("5. Quick Window (search launcher)"),
+    _T("The Quick Window opened from the Start slot is your new Start menu:"),
+    _T("1) The search box filters desktop apps, UWP apps (Calculator, Notepad, etc.), Control Panel items and system-settings keywords (e.g. \"uninstall\", \"bluetooth\") as you type; arrow keys select, Enter launches, Esc closes."),
+    _T("2) The app area lists recently used apps (recorded automatically, up to 30), with four pinned tiles at the bottom: Control Panel / Settings / Sign out / Shut down."),
+    _T("3) Right-click a tile to delete one record or clear the whole history."),
+    _T(""),
+    _T("6. Menus and settings"),
+    _T("The \"Functions\" menu on the title bar: Manage Folders / Language (Chinese-English) / Theme (light-dark) / Settings (run at startup, written to the current user's registry Run key - the only registry item). \"Help - About\" shows this document."),
     _T(""),
     _T("Suggested usage:"),
-    _T("1. Create a dedicated folder on your computer to hold software shortcuts, sorted into categories."),
-    _T("For example: create a folder named \"Shortcuts\" on drive D, then create subfolders inside it, such as:"),
-    _T("      Common apps, Image processing, Network, Development tools, Multimedia, etc."),
-    _T("2. Drag the newly created folder onto the QuickTool window"),
-    _T("3. Avoid putting files directly into that folder; make sure it contains only shortcuts, otherwise some items may fail to run"),
+    _T("1. Create a dedicated folder to hold software shortcuts, sorted into categories (e.g. Common apps, Image processing, Network, Development tools, Multimedia), then drag it into QuickTool or add it via \"Manage Folders\"; avoid putting original files into that folder, make sure it contains only shortcuts."),
+    _T("2. Drag the most frequently used apps into the left icon area for one-click access."),
+    _T("3. Keep QuickTool docked at a screen edge; together with the bottom tray area and the Quick Window it can fully replace the Windows taskbar and Start menu."),
+    _T(""),
+    _T("All run-time data stays next to the exe (Config.ini / QuickPos.ini / Icons\\, etc.); nothing is written to AppData - copy the folder to install, delete it to uninstall. Fully portable."),
 };
 static const int g_iQtHelpEnCount=sizeof(g_aQtHelpEn)/sizeof(g_aQtHelpEn[0]);
 
@@ -1510,8 +1573,8 @@ void CMyTreeCtrl::UpdateDropTarget(CPoint point) {
     UINT uFlags = 0;
     HTREEITEM hTarget = HitTest(point, &uFlags);
     if (hTarget && hTarget != m_hDragItem) {
-        CString sPath = *(CString*)GetItemData(hTarget);
-        if (DirectoryExists(sPath)) {
+        CString* pPath = (CString*)GetItemData(hTarget);
+        if (pPath && DirectoryExists(*pPath)) {   // 占位节点 data 空跳过（FR-6.7）2026.11.06
             SetItemState(hTarget, TVIS_SELECTED, TVIS_SELECTED);   // 以选择状态显示目标文件夹 2026.8.27
             EnsureVisible(hTarget);
             m_hDropTarget = hTarget;
@@ -3247,10 +3310,10 @@ static BOOL QtSelfTestEnabled(){
 // 进程内以「出拳→还原前台」节奏连击 ForceWindowForeground——精确复现 ExpandAtEdge/EnsureMainTopmost
 // 维护拍「出拳点亮置顶位后立即还前台」的拉锯形态（同前台洪水场景），供 PUNCH/PUNCH-SKIP 日志取证。
 // 无 QTL_selftest.flag 时零操作；目标=主窗（本进程可置前成功，保证每次出拳完整走完链路）
-LRESULT CQuickToolDlg::OnSelfPunchTest(WPARAM wParam, LPARAM lParam){
-    UNREFERENCED_PARAMETER(lParam);
+LRESULT CQuickToolDlg::OnSelfPunchTest(WPARAM a_wParam, LPARAM a_lParam){   // 参数补 a_ 前缀（FR-6.13）2026.11.06
+    UNREFERENCED_PARAMETER(a_lParam);
     if(!QtSelfTestEnabled()) return 0;
-    int iCount=(int)wParam;
+    int iCount=(int)a_wParam;
     if(iCount<=0) iCount=5;
     if(iCount>50) iCount=50;                        // 上限防误用
     HWND hTarget=m_hWnd;
@@ -3269,7 +3332,9 @@ LRESULT CQuickToolDlg::OnSelfPunchTest(WPARAM wParam, LPARAM lParam){
 }
 
 // 边条 OnMouseMove 同步通知：直接唤出主窗口（事件驱动，Timer 轮询做兜底）2026.10.21
-LRESULT CQuickToolDlg::OnEdgeBarNotify(WPARAM wParam, LPARAM lParam){
+LRESULT CQuickToolDlg::OnEdgeBarNotify(WPARAM a_wParam, LPARAM a_lParam){   // 参数补 a_ 前缀（FR-6.13）2026.11.06
+    UNREFERENCED_PARAMETER(a_wParam);          // 本入口只作唤出触发，不消费参数
+    UNREFERENCED_PARAMETER(a_lParam);
     if(m_bAboutOpen || !IsWindowEnabled())
         return 0;                           // 关于窗/模态打开中：门把手不触发唤出（防模态下置前链死锁）v1.0.75 2026.10.29
     if(m_edgeBar.GetSafeHwnd() && !IsWindowVisible()){
@@ -5264,7 +5329,7 @@ int CQuickToolDlg::GetIconGroupCount(){
 // 取分组（越界 NULL）
 QT_ICON_GROUP* CQuickToolDlg::GetIconGroup(int a_iIdx){
     if(a_iIdx<0||a_iIdx>=GetIconGroupCount()) return NULL;
-    return (QT_ICON_GROUP*)m_aIconGroups.GetAt(a_iIdx);
+    return m_aIconGroups.GetAt(a_iIdx);         // GetAt 已是 QT_ICON_GROUP*（FR-6.12）2026.11.06
 }
 
 // 分组当前有效高度（布局结果；未布局过时为 0）
@@ -5305,7 +5370,7 @@ QT_ICON_GROUP* CQuickToolDlg::AppendIconGroup(const CString& a_sName,int a_iHeig
     MakeSureDirectoryFileExist(GetIconDir()+pGroup->sDir+_T("\\"));   // 入列前创建组目录
     int iIdx=GetIconGroupCount();
     CreateGroupCtrl(pGroup,iIdx);
-    m_aIconGroups.Add((LPVOID)pGroup);
+    m_aIconGroups.Add(pGroup);                  // CTypedPtrArray 直存 QT_ICON_GROUP*（FR-6.12）2026.11.06
     return pGroup;
 }
 
@@ -5907,20 +5972,27 @@ void CQuickToolDlg::AddIconFromDrop(CStringArray& a_aFiles,int a_iGroup,int a_iI
     if(!pTarget) return;
     BOOL bAdded=FALSE;
     CString sDir=GetGroupIconDir(a_iGroup);       // v1.0.81 落到目标组目录（带尾 \）2026.10.31
+    // 既有图标目标路径先批量解析成集合（每个 .lnk 只解析一次），查重在集合上比对——
+    // 原双重循环内对全组逐图标现场 CoCreateInstance+Load，拖 N 个文件即 N×全组图标次
+    // 同步 COM 往返全在 UI 线程（冻结根因，FR-6.9）2026.11.06
+    CStringArray aExistTargets;
+    for(int g=0;g<GetIconGroupCount();g++){
+        QT_ICON_GROUP* pGroup=GetIconGroup(g);
+        if(!pGroup) continue;
+        for(int k=0;k<pGroup->aLnks.GetSize();k++){
+            aExistTargets.Add(GetShortcutTargetPath(pGroup->aLnks[k]));
+        }
+    }
     for(int i=0;i<a_aFiles.GetSize();i++){
         CString sFile=a_aFiles[i];
 
-        // 忽略已存在的同目标图标项（跨全部分组查重）
+        // 忽略已存在的同目标图标项（跨全部分组查重，集合比对）
         CString sNewTarget=GetShortcutTargetPath(sFile);
         BOOL bExist=FALSE;
-        for(int g=0;g<GetIconGroupCount()&&!bExist;g++){
-            QT_ICON_GROUP* pGroup=GetIconGroup(g);
-            if(!pGroup) continue;
-            for(int k=0;k<pGroup->aLnks.GetSize();k++){
-                if(GetShortcutTargetPath(pGroup->aLnks[k]).CompareNoCase(sNewTarget)==0){
-                    bExist=TRUE;
-                    break;
-                }
+        for(int j=0;j<aExistTargets.GetSize();j++){
+            if(aExistTargets[j].CompareNoCase(sNewTarget)==0){
+                bExist=TRUE;
+                break;
             }
         }
         if(bExist) continue;
@@ -5956,6 +6028,7 @@ void CQuickToolDlg::AddIconFromDrop(CStringArray& a_aFiles,int a_iGroup,int a_iI
             pTarget->aImgs.InsertAt(a_iIndex,(UINT)uImgTmp);
             a_iIndex++;                            // 多文件连拖顺延（本次仅单文件路径用）
         }
+        aExistTargets.Add(sNewTarget);              // 已落地项入查重集合（同批再拖同目标只留首份，语义同原逐图标实时查重）
         bAdded=TRUE;
     }
     if(bAdded){
@@ -6091,7 +6164,9 @@ LRESULT CQuickToolDlg::OnIconBarLaunch(WPARAM wParam, LPARAM lParam) {
 
 // 首次显示后的树刷新（WM_QT_FIRST_REFRESH 触发）：全量 LoadFolder 逐文件提取图标，
 // 量大时秒级耗时；从 WM_SHOWWINDOW 同步执行改为显示后异步补刷，启动立即可见 2026.10.28
-LRESULT CQuickToolDlg::OnFirstShowRefresh(WPARAM wParam, LPARAM lParam){
+LRESULT CQuickToolDlg::OnFirstShowRefresh(WPARAM a_wParam, LPARAM a_lParam){   // 参数补 a_ 前缀（FR-6.13）2026.11.06
+    UNREFERENCED_PARAMETER(a_wParam);
+    UNREFERENCED_PARAMETER(a_lParam);
     OnRefresh();
     SetTimer(4,5000,NULL);      // v1.0.93 预建搜索池一次性计时（R4/NFR-3：首次点开零等待；ID=4 按窗口分域与列表控件 QT_ICON_DRAG_TIMER 不冲突）
     return 0;
@@ -6466,8 +6541,7 @@ static BOOL QtFgPunchDisabled(){
 // 前台拳专项日志（供静态 ForceWindowForeground 使用——EdgeLog 为非静态成员不可达；
 // 共用旗标开关/文件句柄/QTL_LogOpen 判定，无 EdgeLog 的主窗状态前缀）2026.11.03
 static void QtPunchLog(LPCTSTR a_szFmt,...){
-    if(!g_bEdgeLogTried) QTL_LogOpen();
-    if(!g_fpEdgeLog) return;
+    if(!QtEdgeLogEnter()) return;               // 首判+持锁收口（FR-6.3）2026.11.06
     SYSTEMTIME st;
     GetLocalTime(&st);
     _ftprintf_s(g_fpEdgeLog,_T("[%02u:%02u:%02u.%03u] "),st.wHour,st.wMinute,st.wSecond,st.wMilliseconds);
@@ -6477,13 +6551,13 @@ static void QtPunchLog(LPCTSTR a_szFmt,...){
     va_end(aArgs);
     _ftprintf_s(g_fpEdgeLog,_T("\n"));
     fflush(g_fpEdgeLog);
+    g_lockEdgeLog.Unlock();                     // 写序列收尾放锁（FR-6.3）2026.11.06
 }
 
 // 边条置顶维护取证日志（非 static：CEdgeBarWnd::EnsureTopmost 跨文件调用）2026.11.04：
 // 与 QtPunchLog 同款旗标/共用文件句柄——边条若自开句柄会撞主窗独占持锁（写入失败静默丢）
 void QtEdgeBarLog(LPCTSTR a_szFmt,...){
-    if(!g_bEdgeLogTried) QTL_LogOpen();
-    if(!g_fpEdgeLog) return;
+    if(!QtEdgeLogEnter()) return;               // 首判+持锁收口（FR-6.3）2026.11.06
     SYSTEMTIME st;
     GetLocalTime(&st);
     _ftprintf_s(g_fpEdgeLog,_T("[%02u:%02u:%02u.%03u] "),st.wHour,st.wMinute,st.wSecond,st.wMilliseconds);
@@ -6493,6 +6567,7 @@ void QtEdgeBarLog(LPCTSTR a_szFmt,...){
     va_end(aArgs);
     _ftprintf_s(g_fpEdgeLog,_T("\n"));
     fflush(g_fpEdgeLog);
+    g_lockEdgeLog.Unlock();                     // 写序列收尾放锁（FR-6.3）2026.11.06
 }
 
 // 看护路径安全置前（LaunchWatchThread 专用）：有效性检查+出拳禁用闸+显示还原+单发
@@ -6689,10 +6764,10 @@ void CQuickToolDlg::RenameIconGroup(int a_iIdx){
 }
 
 // 分组条通知：右键弹分组管理菜单 / 双击重命名 2026.10.26
-LRESULT CQuickToolDlg::OnGroupBarNotify(WPARAM wParam,LPARAM lParam){
-    int iIdx=(int)LOWORD(wParam);
-    int iAct=(int)HIWORD(wParam);
-    CPoint pntScreen((short)LOWORD(lParam),(short)HIWORD(lParam));
+LRESULT CQuickToolDlg::OnGroupBarNotify(WPARAM a_wParam,LPARAM a_lParam){   // 参数补 a_ 前缀（FR-6.13）2026.11.06
+    int iIdx=(int)LOWORD(a_wParam);
+    int iAct=(int)HIWORD(a_wParam);
+    CPoint pntScreen((short)LOWORD(a_lParam),(short)HIWORD(a_lParam));
     if(!GetIconGroup(iIdx)) return 0;
     if(iAct==QT_GB_ACT_RENAME){
         RenameIconGroup(iIdx);
@@ -7290,95 +7365,8 @@ bool ExecuteCommand(CString a_sProgram,CString a_sParams,CString a_sPath) {
     return true;
 }
 
-/*
-函数功能：创建一个快捷方式文件到指定路径
-函数2参数：
-lpszFileName    目标文件，aNULL表示当前进程的EXE文件。
-lpszLnkFileDir  快捷方式目录，可为NULL。
-lpszLnkFileName 快捷方式名，aNULL表示EXE文件名。
-wHotkey         为0表示不设置快捷键
-pszDescription  备注
-iShowCmd        显示方式，默认为3，最大化窗口
-*/
-BOOL CreateFileShortcut(LPCTSTR lpszFileName, LPCTSTR lpszLnkFileDir, LPCTSTR lpszLnkFileName, LPCTSTR lpszWorkDir,WORD wHotkey,LPCTSTR lpszDescription,int iShowCmd = SW_SHOWNORMAL){
-    if (lpszLnkFileDir == NULL)
-        return FALSE;
-    HRESULT hr;
-    IShellLink     *pLink;  //IShellLink接口指针  
-    IPersistFile   *ppf; //IPersisFil接口指针  
-
-    //创建IShellLink接口  
-    hr = CoCreateInstance(CLSID_ShellLink,NULL,CLSCTX_INPROC_SERVER,IID_IShellLink,(void**)&pLink);
-    if (FAILED(hr))
-        return FALSE;
-
-    //从IShellLink接口得到IPersistFile接口  
-    hr = pLink->QueryInterface(IID_IPersistFile,(void**)&ppf);
-    if (FAILED(hr)){
-        pLink->Release();
-        return FALSE;
-    }
-
-    //设置图标  
-    pLink->SetPath(lpszFileName);
-
-    //工作目录  
-    if (lpszWorkDir != NULL)
-        pLink->SetPath(lpszWorkDir);
-
-    //快捷键  
-    if (wHotkey != 0)
-        pLink->SetHotkey(wHotkey);
-
-    //备注  
-    if (lpszDescription != NULL)
-        pLink->SetDescription(lpszDescription);
-
-    //设置快捷键  
-    pLink->SetShowCmd(iShowCmd);
-
-
-    //快捷方式的目标路径 + 参数  
-//     char szBuffer[MAX_PATH];
-//     if (lpszLnkFileName != NULL) //如果指定了快捷方式名
-
-//         sprintf(szBuffer,"%s\\%s",lpszLnkFileDir,lpszLnkFileName);
-//     else{
-//         //从第二个参数取路径名作为快捷方式的目标文件  
-
-//         char *pstr;
-//         if (lpszFileName != NULL)
-//             pstr = strrchr(lpszFileName,'\\');
-//         else
-//             pstr = strrchr(_pgmptr,'\\');
-// 
-//         if (pstr == NULL){
-//             ppf->Release();
-//             pLink->Release();
-//             return FALSE;
-//         }
-//         //保存为*.lnk  
-
-//         sprintf(szBuffer,"%s\\%s",lpszLnkFileDir,pstr);
-//         int nLen = strlen(szBuffer);
-//         szBuffer[nLen - 3] = 'l';
-//         szBuffer[nLen - 2] = 'n';
-//         szBuffer[nLen - 1] = 'k';
-//     }
-    
-    //保存快捷方式的目标路径  
-
-//     WCHAR  wsz[MAX_PATH];  //调用Unicode版本  
-
-//     MultiByteToWideChar(CP_ACP,0,szBuffer,-1,wsz,MAX_PATH);
-    CString sFileName=lpszFileName;
-    sFileName+=_T("\\");
-    hr = ppf->Save(sFileName.GetBuffer(0),TRUE);
-    ppf->Release();
-    pLink->Release();
-    return SUCCEEDED(hr);
-}  
-
+// CreateFileShortcut 已删除（FR-6.5）2026.11.06：全工程零调用零声明的死代码，
+// 且实现有 SetPath(lpszWorkDir) 覆盖目标、保存路径尾部误加 "\\" 两处缺陷——删除比修补更净。
 struct tagShortcutInfo{
     CString sExecuteFile;
     CString sPath;
@@ -7405,7 +7393,7 @@ BOOL GetShortcutFileInfo(LPCTSTR lpszFileName,OUT tagShortcutInfo* a_pShortcutIn
         return FALSE;
     }
 
-    hr = ppf->Load(lpszFileName,TRUE);
+    hr = ppf->Load(lpszFileName,STGM_READ);    // 误传 TRUE(=STGM_WRITE) 改只读（FR-6.4）2026.11.06
     TCHAR sTemp[MAX_PATH];
     pLink->GetDescription(sTemp,MAX_PATH);
     a_pShortcutInfo->sDesc=sTemp;
@@ -7429,7 +7417,9 @@ void CQuickToolDlg::OnClickTvwFolder(NMHDR *pNMHDR,LRESULT *pResult)
     HTREEITEM CurrentItem;
     CurrentItem=m_tvwFolder.HitTest(point,&uFlags);
     if(!CurrentItem) return;
-    CString sFileName = *(CString*)m_tvwFolder.GetItemData(CurrentItem);
+    CString* pFileName=(CString*)m_tvwFolder.GetItemData(CurrentItem);
+    if(!pFileName) return;                       // 占位子节点无数据（懒加载占位），防 NULL 解引用（FR-6.7）2026.11.06
+    CString sFileName = *pFileName;
     if(DirectoryExists(sFileName) && !(uFlags & TVHT_ONITEMBUTTON)){
         m_tvwFolder.Expand(CurrentItem, TVE_TOGGLE);
     }
@@ -7493,7 +7483,9 @@ void CQuickToolDlg::OnRclickTvwFolder(NMHDR* pNMHDR, LRESULT* pResult){
 // 获得右键选择的节点的完整路径 2023.4.25
 CString CQuickToolDlg::GetCurrFilePath() {
     if(!m_hRightMouseItem) return _T("");
-    return *(CString*)m_tvwFolder.GetItemData(m_hRightMouseItem);
+    CString* pPath=(CString*)m_tvwFolder.GetItemData(m_hRightMouseItem);
+    if(!pPath) return _T("");                    // 占位/已删节点防 NULL 解引用（FR-6.7）2026.11.06
+    return *pPath;
 }
 
 // 删除快捷键
@@ -7563,14 +7555,17 @@ void CQuickToolDlg::OnPopmenuRename() {
     CString sNewName = sInput;
     if (sNewName == sOldName) return;
 
-    if (bIsFile) sNewName += _T(".") + sExt;
+    if (bIsFile && !sExt.IsEmpty()) sNewName += _T(".") + sExt;   // 无扩展名不拼尾部"."（FR-6.6）2026.11.06
     CString sNewPath = sParentDir + sNewName;
 
     bool bExists = bIsFile ? FileExists(sNewPath) : DirectoryExists(sNewPath);
     if (bExists) {
         AfxMessageBox(bIsFile ? QtLS(QT_TXT_MSG_FILE_EXISTS) : QtLS(QT_TXT_MSG_DIR_EXISTS));
     } else {
-        MoveFile(sFilePath, sNewPath);
+        if (!MoveFile(sFilePath, sNewPath)) {   // 改名失败弹提示不再静默（FR-6.6）2026.11.06
+            AfxMessageBox(QtLS(QT_TXT_MSG_MOVE_FAIL));
+            return;
+        }
         HTREEITEM hParent = m_tvwFolder.GetParentItem(m_hRightMouseItem);
         RefreshTree(hParent, sNewPath);
     }
@@ -7747,10 +7742,7 @@ void CQuickToolDlg::HandleDropFiles(HDROP hDropInfo, CString sTargetDir){
         int NameSize = DragQueryFile(hDropInfo, i, NULL, 0);
         TCHAR* sName = new TCHAR[NameSize + 1];
         memset(sName, 0, NameSize + 1);
-        if (sName == NULL){
-            MessageBox(QtLS(QT_TXT_MSG_ALLOC_FAIL), QtLS(QT_TXT_MSG_ERR_TITLE), MB_ICONERROR);
-            return;
-        }
+        // new 后判 NULL 死代码已删（失败走异常，判空永假且 memset 后再判顺序颠倒）（FR-6.8）2026.11.06
         DragQueryFile(hDropInfo, i, sName, NameSize + 1);
 
         if(FileExists(sName)) AddFileToShort(sName, sTargetDir);
@@ -7809,8 +7801,9 @@ BOOL CQuickToolDlg::HitTreeFolderDrop(CPoint a_pntScreen, HTREEITEM& a_rhFolder)
     UINT uFlags = 0;
     HTREEITEM hItem = m_tvwFolder.HitTest(pnt, &uFlags);
     if (!hItem) return FALSE;
-    CString sPath = *(CString*)m_tvwFolder.GetItemData(hItem);
-    if (!DirectoryExists(sPath)) return FALSE;      // 只接受文件夹节点
+    CString* pPath = (CString*)m_tvwFolder.GetItemData(hItem);
+    if (!pPath) return FALSE;                       // 占位节点无数据（FR-6.7）2026.11.06
+    if (!DirectoryExists(*pPath)) return FALSE;     // 只接受文件夹节点
     a_rhFolder = hItem;
     return TRUE;
 }
@@ -7919,9 +7912,11 @@ CString GetShortcutTarget(CString sFilePath){
             if (SUCCEEDED(hres)) {
                 TCHAR sPath[MAX_PATH];
                 psl->GetPath(sPath, MAX_PATH, NULL, 0);
+                ppf->Release();                 // 成功路径按序补释放：原早退每次解析泄 2 个 COM 引用（FR-6.2）2026.11.06
+                psl->Release();
                 return sPath;
             }
-                
+            ppf->Release();                     // Load 失败同样先放 ppf（原只在 QueryInterface 失败路径释放）
         }
         psl->Release();
     }

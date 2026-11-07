@@ -5,6 +5,7 @@
 #include "stdafx.h"
 #include "QuickTool.h"
 #include "QuickToolDlg.h"
+#include <memory>          // std::unique_ptr 管 shell 管理器生命周期（FR-1.2）2026.11.06
 
 #ifdef _DEBUG
 #define new DEBUG_NEW
@@ -56,7 +57,7 @@ BOOL CQuickToolApp::InitInstance()
 
 	// 创建 shell 管理器，以防对话框包含
 	// 任何 shell 树视图控件或 shell 列表视图控件。
-	CShellManager *pShellManager = new CShellManager;
+	std::unique_ptr<CShellManager> pShellManager(new CShellManager);   // RAII：跨 DoModal 自动释放（FR-1.2）2026.11.06
 
 	// 激活“Windows Native”视觉管理器，以便在 MFC 控件中启用主题
 	CMFCVisualManager::SetDefaultManager(RUNTIME_CLASS(CMFCVisualManagerWindows));
@@ -65,10 +66,7 @@ BOOL CQuickToolApp::InitInstance()
 	// 如果未使用这些功能并希望减小
 	// 最终可执行文件的大小，则应移除下列
 	// 不需要的特定初始化例程
-	// 更改用于存储设置的注册表项
-	// TODO: 应适当修改该字符串，
-	// 例如修改为公司或组织名
-	SetRegistryKey(_T("应用程序向导生成的本地应用程序"));
+	// （SetRegistryKey 已移除：工程零注册表约定，配置恒走 exe 同目录 config.ini）2026.11.06
 
 	CQuickToolDlg dlg;
 	m_pMainWnd = &dlg;
@@ -89,11 +87,7 @@ BOOL CQuickToolApp::InitInstance()
 		TRACE(traceAppMsg, 0, "警告: 如果您在对话框上使用 MFC 控件，则无法 #define _AFX_NO_MFC_CONTROLS_IN_DIALOGS。\n");
 	}
 
-	// 删除上面创建的 shell 管理器。
-	if (pShellManager != NULL)
-	{
-		delete pShellManager;
-	}
+	// shell 管理器由 unique_ptr 自动释放（FR-1.2：原手动 delete + new 后判 NULL 死代码已删）。
 
 	// 由于对话框已关闭，所以将返回 FALSE 以便退出应用程序，
 	//  而不是启动应用程序的消息泵。

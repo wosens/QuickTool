@@ -27,9 +27,9 @@ protected:
     DECLARE_MESSAGE_MAP()
 
 protected:
-    int m_iScreenHeight;    // 屏幕高度（边条垂直居中）
-    BOOL m_bLeft;           // 边条贴左缘还是右缘（随主窗口贴边侧）2026.10.22
-    int m_iCoverStreak;     // 带内顶回连续失败拍数（日志取证；边条不出组合拳，仅计数）2026.11.04 v1.0.101
+    int m_iScreenHeight=0;  // 屏幕高度（边条垂直居中）；NSDMI 双保险（构造亦初始化，FR-4.1）2026.11.06
+    BOOL m_bLeft=FALSE;     // 边条贴左缘还是右缘（随主窗口贴边侧）2026.10.22；NSDMI 同上
+    int m_iCoverStreak=0;   // 带内顶回连续失败拍数（日志取证；边条不出组合拳，仅计数）2026.11.04 v1.0.101；NSDMI 同上
 
 public:
     // 收缩时把边条与主窗口对齐：贴主窗口同侧边缘、高度=主窗口高、top=主窗口 top
