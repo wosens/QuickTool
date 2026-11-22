@@ -35,11 +35,54 @@ CQuickToolApp::CQuickToolApp()
 
 CQuickToolApp theApp;
 
+HANDLE g_hSingleInstanceMutex = NULL;   // 单实例互斥体（InitInstance 创建持有；提权重启发起后释放，stdafx.h 有 extern 声明）2026.11.09
+
 
 // CQuickToolApp 初始化
 
+// 单实例互斥的已有主窗枚举回调（2026.11.09）：按进程映像名==自身 exe 过滤，只激活
+// 本程序（同 exe 路径）的已有实例主窗——同窗口类名/标题的其它程序（如复刻版）不误激活
+static BOOL CALLBACK QtActivatePrevWndEnumProc(HWND hWnd, LPARAM lParam)
+{
+	DWORD dwPid = 0;
+	::GetWindowThreadProcessId(hWnd, &dwPid);
+	if (dwPid == 0) return TRUE;
+	HANDLE hProc = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, dwPid);
+	if (!hProc) return TRUE;
+	WCHAR szPath[MAX_PATH] = { 0 };
+	DWORD dwLen = MAX_PATH;
+	BOOL bOk = ::QueryFullProcessImageNameW(hProc, 0, szPath, &dwLen);
+	::CloseHandle(hProc);
+	if (!bOk) return TRUE;
+	WCHAR szSelf[MAX_PATH] = { 0 };
+	::GetModuleFileNameW(NULL, szSelf, MAX_PATH);
+	if (_wcsicmp(szPath, szSelf) != 0) return TRUE;    // 不同 exe：跳过
+	*(HWND*)lParam = hWnd;
+	return FALSE;                                       // 找到即停
+}
+
 BOOL CQuickToolApp::InitInstance()
 {
+	// 单实例互斥（2026.11.09）：已有本程序实例在跑时，激活其主窗并退出自身。
+	// 防双开根治「主窗反复消失重现+门把手/主窗位置错乱」：两实例各自「贴边收缩/唤出」
+	// 状态机在同一屏缘互踢，置顶对抗拉锯（互相压制/顶回）即表现为面板不停闪烁、
+	// 两套窗口上下交叉。互斥体持有至进程退出（单实例语义必需），退出由系统回收
+	g_hSingleInstanceMutex = ::CreateMutexW(NULL, FALSE, L"QuickTool_Cpp_SingleInstance");
+	if (g_hSingleInstanceMutex == NULL)
+		return FALSE;                                   // 创建失败（极少见）：保守退出防双开
+	if (::GetLastError() == ERROR_ALREADY_EXISTS)
+	{
+		::CloseHandle(g_hSingleInstanceMutex);          // 已有实例：激活其主窗，自身退出
+		HWND hWndPrev = NULL;
+		::EnumWindows(QtActivatePrevWndEnumProc, (LPARAM)&hWndPrev);
+		if (hWndPrev)
+		{
+			::ShowWindow(hWndPrev, SW_SHOW);            // 收缩隐藏态先显示（双开意图=想用面板）
+			::SetWindowPos(hWndPrev, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+			::SetForegroundWindow(hWndPrev);
+		}
+		return FALSE;
+	}
 	// 如果一个运行在 Windows XP 上的应用程序清单指定要
 	// 使用 ComCtl32.dll 版本 6 或更高版本来启用可视化方式，
 	//则需要 InitCommonControlsEx()。  否则，将无法创建窗口。

@@ -104,6 +104,7 @@ void CStickWindow::OnMove(int a_iX,int a_iY){
         bShrink=true;
     }
     if(r.bottom>iVirtY+iVirtH){
+        rNew.top=iVirtY+iVirtH-m_szOrig.cy;   // 底边出界回算 top=屏底-窗高：仅设 bottom 会被 bShrink 块覆盖回原 top 致钳制失效（旧版贴底全显逻辑恢复，审查 medium）2026.11.08
         rNew.bottom=iVirtY+iVirtH;
         bShrink=true;
     }
@@ -113,7 +114,6 @@ void CStickWindow::OnMove(int a_iX,int a_iY){
         rNew.bottom=rNew.top+m_szOrig.cy;
         ::MoveWindow(m_hWnd,rNew.left,rNew.top,rNew.Width(),rNew.Height(),TRUE);
         m_bMoving=false;
-    } else{
     }
     m_bShrink=bShrink;
     m_rOrig=rNew;

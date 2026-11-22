@@ -12,6 +12,8 @@
 #define QT_SYSAREA_ICON_RSV    90    // 右段时钟最小预留宽（两行实测宽者+16，动态量取；镜像带超带宽截断省略，Q9）
 #define QT_SYSAREA_EDGE_PX     6     // 底部缩放放行带（HTTRANSPARENT→主窗底边 HTBOTTOM，FR-5.7）
 #define QT_SYSAREA_SWEEP_MS    300   // 单次 Sweep 跨进程封送时间预算（防 explorer 挂起时逐消息 500ms 超时累积拖死 UI 线程）
+#define QT_TRAY_ELEVATE_BEATS  5    // 托盘消息 UIPI 连拒 Sweep 次数阈值（OnHostTick 每 5 拍一次 Sweep ≈1s，5 次 ≈5s）2026.11.09
+static int s_iTrayDeniedBeats = 0;   // 托盘消息 UIPI 连拒拍计数（枚举通即归零）2026.11.09
 #define QT_VOLFLY_W            56    // 音量弹出窗宽（px，任务2）
 #define QT_VOLFLY_H           168    // 音量弹出窗高（px，任务2）
 #define QT_VOLFLY_POLL_MS     100    // 音量弹出窗自关闭轮询周期（外部按下即收，任务2）
@@ -288,6 +290,22 @@ private:
     LPVOID m_pv;
 };
 
+// 托盘连拒提权请求（v1.0.127 审查修复）：OpenProcess 拒/UIPI 拒两处「连拒计数→阈值→
+// 置提权请求」逻辑原先完全重复仅日志文案不同，提取本文件内 static 辅助统一封装
+// （suppressed 闸、计数自增、阈值判断与归零、request 标志判定与日志），两调用点仅传
+// 来源文案防后续改动只改一处漂移；g_bTrayElevate* 全局声明在 stdafx.h（删原函数内
+// 局部 extern，声明单点维护）
+static void QtTrayRaiseElevateRequest(LPCTSTR a_szSrc) {
+    if(g_bTrayElevateSuppressed) return;            // 用户曾拒提权 UAC：不再计数不再提示（防日志刷屏）
+    if(++s_iTrayDeniedBeats>=QT_TRAY_ELEVATE_BEATS){
+        s_iTrayDeniedBeats=0;
+        if(!g_bTrayElevateRequest){
+            g_bTrayElevateRequest=TRUE;
+            QtEdgeBarLog(_T("TRAY-ELEVATE request (%s denied %d sweeps)"),a_szSrc,QT_TRAY_ELEVATE_BEATS);
+        }
+    }
+}
+
 // dwData 块校验式解析（无官方文档，风险 R1）：读回 64B 后按两候选偏移探测，校验
 // IsWindow(hOwner) 且 uMsg∈[0x400,0xFFFF]（Shell_NotifyIcon 回调注册消息区）取先通过者；
 // 都不过=该图标回调缺失（hOwner 置 NULL 留坐标兜底）。
@@ -535,7 +553,13 @@ BOOL CSysAreaWnd::SweepTray(){
     ::GetWindowThreadProcessId(hToolbar,&dwPid);
     if(dwPid==0 || dwPid==::GetCurrentProcessId()) return FALSE;
     HANDLE hProc=::OpenProcess(PROCESS_VM_OPERATION|PROCESS_VM_READ|PROCESS_VM_WRITE,FALSE,dwPid);
-    if(!hProc) return FALSE;
+    if(!hProc){
+        // 本进程完整性低于托盘宿主（如提权 explorer 顶替任务栏宿主）时 OpenProcess 必然
+        // ACCESS_DENIED——与后续消息拒绝同源，同计入连拍触发提权请求 2026.11.09
+        DWORD dwGLE=::GetLastError();
+        if(dwGLE==ERROR_ACCESS_DENIED) QtTrayRaiseElevateRequest(_T("OpenProcess"));
+        return FALSE;
+    }
     CArray<QT_TRAY_ITEM,QT_TRAY_ITEM&> aNew;
     QT_TRAY_ITEM itmPowNew,itmNetNew,itmVolNew;
     ZeroMemory(&itmPowNew,sizeof(itmPowNew));       // hIconSrc==NULL=槽缺席
@@ -545,7 +569,11 @@ BOOL CSysAreaWnd::SweepTray(){
     DWORD_PTR dwRes=0;
     int iCap=0,iChevX,iPowX,iNetX,iVolX;
     CalcLayout(iCap,iChevX,iPowX,iNetX,iVolX);      // 镜像带容量（系统三联在场性取上拍快照，下拍自校准）
-    if(::SendMessageTimeout(hToolbar,TB_BUTTONCOUNT,0,0,SMTO_ABORTIFHUNG,500,&dwRes)){
+    ::SetLastError(0);                              // 隔离残留 GLE：下方失败分支凭 gle=5 识别 UIPI 拦截
+    BOOL bBtnOk=!!::SendMessageTimeout(hToolbar,TB_BUTTONCOUNT,0,0,SMTO_ABORTIFHUNG,500,&dwRes);
+    DWORD dwGLEBtn=::GetLastError();                // 紧随保存：中途日志调用会冲掉 GLE
+    if(bBtnOk){
+        s_iTrayDeniedBeats=0;                       // 枚举通：清除拒绝连拍计数（宿主回降后自动收敛）
         int iCount=(int)dwRes;
         if(iCount>0 && iCount<=512){                // 防御异常计数；镜像带容量 0 也照枚举（系统三联仍需在场）
             CRemoteBuf bufTbb(hProc,sizeof(TBBUTTON)>sizeof(RECT)?sizeof(TBBUTTON):sizeof(RECT));
@@ -619,6 +647,13 @@ BOOL CSysAreaWnd::SweepTray(){
                 }
             }
         }
+    }
+    else if(!bBtnOk && dwGLEBtn==ERROR_ACCESS_DENIED){  // ACCESS_DENIED：托盘宿主（Shell_TrayWnd 宿主 explorer）
+        // 完整性级别高于本进程（提权 explorer 顶替了任务栏宿主）——MEDIUM 本进程对
+        // 其所有托盘消息被 UIPI 拒绝，镜像/三联/溢出钮全失效（用户报障形态）。连拍
+        // 阈值到 → 置提权请求（主对话框 OnTimer 统一执行 runas 重启；用户取消则
+        // declined 持久化防每次启动重复弹 UAC）2026.11.09
+        QtTrayRaiseElevateRequest(_T("UIPI"));
     }
     ::CloseHandle(hProc);
     // 变更比对：镜像带（键序全比）→三专槽（单项三键）→溢出钮在场性；全一致→零重绘

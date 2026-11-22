@@ -6,9 +6,13 @@
   2) 仅替换行重编码 UTF-8、其余行保留备份原字节 → GBK 备份输出整文件乱码；BOM 无条件前置 → 双 BOM；
   3) 按行号盲写，无原行内容校验。
 重构管线：整文件解码（BOM→UTF-8，否则 GBK）→ CRLF 归一 → 行级替换（附原行 ASCII 片段
-校验，不命中告警并汇总打印，绝不盲写）→ 按原行尾风格重组 → 原编码回写（写前查重 BOM）。
+校验，不命中告警并汇总打印；无 ASCII 锚点的纯中文行不校验直接写入，行号清单单独打印
+供人工复核——头部声明据此收敛，不称"绝不盲写"）→ 按原行尾风格重组 → 原编码回写（写前
+查重 BOM）。
 用法：python fix_comments.py [输入文件] [输出文件]（缺省用下方历史路径；受控样例验证
 请显式传临时目录路径，勿对工程源文件重跑——fixes 行号基于 2026 年修复时的备份快照）。
+退出码：0=全部校验通过；1=存在锚点失配/行号越界（相关行未写入）；2=含无锚点盲写
+（写入但未校验，清单仍打印 stdout 供人工复核）。
 """
 import sys
 sys.stdout.reconfigure(encoding='utf-8')
@@ -240,9 +244,10 @@ def extract_anchor(sText):
     return sBest if len(sBest) >= 4 else None
 
 
-# ---- FR-10.3 行级替换：附原行锚点校验，不命中告警并汇总，绝不盲写 ----
+# ---- FR-10.3 行级替换：附原行锚点校验，不命中告警并汇总（无锚点行跳过校验单独列出） ----
 iFixed, iMissed, iNoAnchor, iOutOfRange = 0, 0, 0, 0
 aMissed = []
+aNoAnchor = []
 for iLineNum, sNewText in sorted(fixes.items()):
     iIdx = iLineNum - 1
     if iIdx >= len(lines):
@@ -252,6 +257,7 @@ for iLineNum, sNewText in sorted(fixes.items()):
     sAnchor = extract_anchor(sNewText)
     if sAnchor is None:
         iNoAnchor += 1                             # 无稳定 ASCII 锚点：跳过校验（乱码注释行）
+        aNoAnchor.append(f'  line {iLineNum}: no ASCII anchor, written unverified: {lines[iIdx][:60]!r}')
     elif sAnchor not in lines[iIdx]:
         iMissed += 1
         aMissed.append(f'  line {iLineNum}: anchor mismatch, expected fragment {sAnchor!r}, actual: {lines[iIdx][:60]!r}')
@@ -264,6 +270,9 @@ print(f'Applied {iFixed} fixes out of {len(fixes)} '
 if aMissed:
     print('--- validation warnings (nothing written for these lines) ---')
     print('\n'.join(aMissed))
+if aNoAnchor:
+    print('--- no-anchor lines (written WITHOUT verification, review manually) ---')
+    print('\n'.join(aNoAnchor))
 
 # ---- FR-10.1 按原行尾风格重组 ----
 sContent = ('\r\n' if use_crlf else '\n').join(lines)
@@ -277,3 +286,12 @@ with open(path_main, 'wb') as f:
 
 print(f'Written to {path_main}')
 print(f'Total lines: {len(lines)}, encoding: {enc_name}, BOM: {had_bom}')
+
+# 退出码判定（审查 low）：锚点失配/行号越界=有修复未写入，置 1；含无锚点盲写（写入
+# 但未校验）置独立退出码 2，供自动流程程序化区分「全部校验通过/含未校验盲写」
+#（aNoAnchor 清单仍打印 stdout 供人工复核）；全部校验通过退出 0
+if iMissed or iOutOfRange:
+    sys.exit(1)
+elif iNoAnchor:
+    sys.exit(2)                                # 无锚点盲写已在 aNoAnchor 清单逐行列出
+sys.exit(0)

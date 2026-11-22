@@ -16,11 +16,11 @@ class CSysAreaWnd;                               // 前向声明（CCalFlyoutWnd
 // POD 成员 NSDMI 零初始化（构造点另有 ZeroMemory 亦兼容——NSDMI 只是双保险，不改
 // 变既有路径行为，FR-8.2）2026.11.06
 struct QT_TRAY_ITEM {
-    HWND  hOwner=NULL;     // 回调宿主窗（dwData 解析；NULL=回调缺失走坐标兜底）
+    HWND  hOwner=nullptr;       // 回调宿主窗（dwData 解析；NULL=回调缺失走坐标兜底）
     UINT  uID=0;           // 回调 uID
     UINT  uMsg=0;          // 回调注册消息（Shell_NotifyIcon 契约）
-    HICON hIconSrc=NULL;   // 宿主图标句柄值（仅比对用，绝不 DestroyIcon）
-    HICON hIconOwn=NULL;   // CopyIcon 自有拷贝（销毁时 DestroyIcon；可为 NULL）
+    HICON hIconSrc=nullptr;    // 宿主图标句柄值（仅比对用，绝不 DestroyIcon）
+    HICON hIconOwn=nullptr;    // CopyIcon 自有拷贝（销毁时 DestroyIcon；可为 NULL）
     RECT  rcBtn={};        // ToolbarWindow32 内按钮矩形（坐标转发兜底用）
 };
 

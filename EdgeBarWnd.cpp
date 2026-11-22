@@ -112,6 +112,7 @@ BOOL CEdgeBarWnd::IsCoveredByForeign(){
 void CEdgeBarWnd::EnsureTopmost(BOOL a_bAllow){
     if(!GetSafeHwnd()) return;
     if(QtThreadInMenuMode()) return;    // 菜单模态期冻结 z 序操作（同主窗 EnsureMainTopmost，v1.0.105）：重申带顶会压住 #32768 菜单窗
+    if(QtDragInProgress()) return;      // 拖放进行期同冻结（v1.0.119，同主窗）：拖文件唤出期重申/压制会打断源进程拖放模态循环
     // v1.0.111 输入法让位闸（同主窗）：搜索框输中文期（本进程持焦+输入法开启态/候选窗
     // 在场）边条重申带顶可能盖到被拖到屏缘的候选窗——重申两处停火；下方检测/计败/
     // 取证/压制链照常（遮挡方取证黑名单已挡输入法族窗，不会误压候选窗）

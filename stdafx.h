@@ -45,9 +45,16 @@ typedef std::list<CString> CListString;   // 基础类型显式 std:: 限定（F
 
 
 const CString DEF_APPLICATION_TITLE =_T("闪现");      // 软件名中文来源；英文模式经 QtAppTitle() 显示"QuickTool" 2026.10.22
-const CString DEF_APPLICATION_VER   =_T("v1.0.117");  // 版本串（详细改版史以 readme.txt 为准，本行不赘述）2026.11.06
+const CString DEF_APPLICATION_VER   =_T("v1.0.139");  // 版本串（详细改版史以 readme.txt 为准，本行不赘述）2026.11.17
 CString QtAppTitle();  // 按当前语言返回软件名：英文"QuickTool"/中文"闪现"（主窗标题/标题栏 tooltip/关于窗共用）2026.10.22
 BOOL QtThreadInMenuMode();  // 本线程是否处于 TrackPopupMenu 菜单模态（可见 #32768 菜单窗在场检测，v1.0.106 换判据防 GUI_INMENUMODE 残留冻死置顶维护）：模态循环期间 WM_TIMER 照常分发，置顶维护入口据此冻结 z 序操作（实现在 QuickToolDlg.cpp）
+BOOL QtDragInProgress();    // v1.0.119 拖放进行期停火判据：跨进程拖放（资源管理器拖文件到树/图标区）期间置顶重申/对抗压制/出拳抢前台/AttachThreadInput 都会打断源进程 DoDragDrop 模态循环致拖放中断（实现在 QuickToolDlg.cpp）
+void QtTrayRelaunchElevated(); // v1.0.122 托盘宿主完整性高于本进程（UIPI 拒托盘消息）时提权重启自身：runas 成功则本实例保存退出；用户取消 UAC 则持久化 declined 防重复弹窗（实现在 QuickToolDlg.cpp）
+DWORD QtProcessIntegrityLevel(DWORD a_dwPid); // v1.0.123 进程完整性级别（TokenIntegrityLevel；打不开返回 0）（实现在 QuickToolDlg.cpp）
+extern BOOL g_bTrayElevateRequest;  // v1.0.122 SysArea 托盘 UIPI 连拒置位 → 主对话框 OnTimer 消费执行提权重启
+extern BOOL g_bTrayElevateDeclined; // v1.0.122 用户曾拒绝提权 UAC（持久化 Config.ini [General] TrayElevateDeclined）
+extern BOOL g_bTrayElevateSuppressed; // v1.0.122 用户拒绝 UAC 后置位：SweepTray 不再计数不再弹（防日志刷屏）
+extern HANDLE g_hSingleInstanceMutex; // v1.0.123 单实例互斥体（InitInstance 创建持有；提权重启发起后主动释放供新实例接管）
 HWND QtFindCoveringWnd(HWND a_hSelf,int a_iMinW,int a_iMinH);   // v1.0.107 遮挡方取证：z 序上方第一个构成真实遮挡的他人窗（NULL=无遮挡；跳过规则与遮挡检测同源，相交阈值参数化主窗 8x8/边条 2x2；实现在 QuickToolDlg.cpp）
 void QtLogCoverOffender(LPCTSTR a_szTag,HWND a_hOff,HWND a_hSelf); // v1.0.107 遮挡方身份行（类名/标题/pid/映像名/矩形/置顶位，写 QTL_log.txt；实现在 QuickToolDlg.cpp）
 BOOL QtSuppressCoverWnd(HWND a_hSelf,HWND a_hOff,LPCTSTR a_szTag); // v1.0.107 对抗压制：遮挡窗 HWND_BOTTOM 压底+带内邻位压下（每步回读 z 序验证；失败记 deny+GetLastError；系统壳面绝不压；实现在 QuickToolDlg.cpp）
@@ -179,12 +186,16 @@ enum QT_TXT {
     QT_TXT_SM_MENU_DEL,        // 快速窗口瓦片右键：删除（单条最近历史）2026.11.04
     QT_TXT_SM_MENU_CLEAR,      // 快速窗口瓦片右键：清空（全部最近历史）2026.11.04
     QT_TXT_SM_CLEAR_CONFIRM,   // 快速窗口：清空全部最近历史二次确认正文 2026.11.04
+    QT_TXT_MSG_ICON_DUP,       // 拖入查重：目标已存在于分组 %s，未重复添加（含 %s 占位）2026.11.17
+    QT_TXT_MSG_LOWIL_ASK,      // 启动低完整性（Low）询问：是否提升权限重启 2026.11.17
+    QT_TXT_MSG_LOWIL_FAIL,     // 启动低完整性提升失败：告知可能无法写入文件 2026.11.17
     QT_TXT_COUNT
 };
 LPCTSTR QtLS(QT_TXT a_eIdx);  // 按当前语言（g_eQtLang）取界面文本，越界兜底中文
 class CQtAppCatalog;                              // 数据层单例（StartCatalog.h，开始菜单搜索池/最近程序）2026.11.02
 extern CQtAppCatalog g_theCatalog;                // 全局单实例（StartCatalog.cpp 定义；无窗口依赖）
 void QtGradientH(CDC* a_pDC, const CRect& a_rc, COLORREF a_cr1, COLORREF a_cr2);   // 水平渐变填充（标题栏/关于窗头部/收缩边条共用）
+void QtEdgeBarLog(LPCTSTR a_szFmt,...);           // 拖影像诊断等共用 QTL 日志（旗标保护，实现在 QuickToolDlg.cpp）
 
 
 

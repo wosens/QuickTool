@@ -36,7 +36,6 @@ protected:
     BOOL        m_bDragging;
     HTREEITEM   m_hDragItem;
     HTREEITEM   m_hDropTarget;
-    CImageList* m_pDragImage;
     CPoint      m_pntDragPoint;     // 拖动过程中的最近鼠标客户区坐标
     int         m_iScrollDir;       // 边缘自动滚动方向：0 不滚 / -1 向上 / 1 向下 2026.8.27
     BOOL        m_bDropOnIcons;     // 拖动悬停在图标区上（放下加入高频区）2026.10.26
@@ -51,7 +50,7 @@ protected:
     afx_msg BOOL OnEraseBkgnd(CDC* pDC);                            // 暗主题背景 2026.10.22
     void UpdateDropTarget(CPoint point);        // 更新拖放目标检测与高亮
     void EndDrag(BOOL bDrop);
-    CImageList* CreateTreeDragImage(HTREEITEM a_hItem,CPoint a_pntPress,CPoint& a_rpntHot); // 自建拖动图像：节点 16x16 图标+真实抓取热点 2026.10.27
+    HICON CreateTreeDragIcon(HTREEITEM a_hItem,CPoint a_pntPress,CPoint& a_rpntHot); // 自建拖影像：节点 16x16 图标（QtDragGhost 拖影窗显示）+真实抓取热点 2026.11.09
 
     DECLARE_MESSAGE_MAP()
 };
@@ -70,11 +69,13 @@ public:
     void ApplyTinyFont();                               // 应用 1pt 极小字体压缩标签命中区 2026.10.20
     void ApplyTipFont();                                // Tooltip 放大到 11pt 并限宽换行 2026.10.20
     void InitIconTip();                                 // 创建自管 tracking tooltip（替换 comctl 内建悬停管线）2026.10.23
+    void ForceTipHide();                                // 外部收口：撤计时+隐藏 tooltip 并清待显态（贴边收缩统一收口，popup owner=主窗不随列表销毁）2026.11.17
+    void DestroyTipWindow();                            // 隐藏+销毁自管 tooltip 窗并复位句柄（分组重建防孤儿窗泄漏/复活）2026.11.17
     int  IconHitTest(CPoint a_pnt);                     // 按图标矩形精确命中（避开空标签区）2026.10.20
 protected:
     void ShowIconTip(int a_iItem);                      // 程序化显示指定项 tooltip（TTM_TRACKACTIVATE 直显）2026.10.23
     void HideIconTip();                                 // 隐藏 tooltip 2026.10.23
-    CImageList* CreateIconDragImage(int a_iItem);       // 自建拖动图像：被拖项 16x16 图标（真实抓取热点跟随光标）2026.10.27
+    HICON ExtractDragIcon(int a_iItem);                 // 自建拖影像：被拖项 16x16 图标（QtDragGhost 拖影窗显示，真实抓取热点）2026.11.09
     void DragTrackPoint(CPoint a_pntClient);            // 拖动跟踪：图像贴光标+更新落点（消息/看护共用）2026.10.27
     void FinishDrag(BOOL a_bDrop, CPoint a_pntClient);  // 拖动收尾统一入口（含拖放落点，幂等）2026.10.27
     CQuickToolDlg*  m_pOwner;
@@ -84,15 +85,13 @@ protected:
     BOOL            m_bDragEverLost;                    // 本次拖动曾失捕（粘性：抬起消息被别窗吃掉时看护就地收尾的依据）2026.10.27
     int             m_iDragItem;                        // 被拖动项索引
     int             m_iDropIndex;                       // 悬停目标项索引（-1 无效）
-    CImageList*     m_pDragImage;
     CPoint          m_pntDragPoint;                     // 按下时的鼠标客户区坐标
     int             m_iHoverItem;                       // 鼠标悬停项索引（-1 无）2026.10.20
     BOOL            m_bHoverTracked;                    // 是否已注册 WM_MOUSELEAVE 跟踪 2026.10.20
     CFont           m_ftTiny;                           // 1pt 极小字体：压缩空标签命中区，防点击串行 2026.10.20
-    CFont           m_ftTip;                            // Tooltip 11pt 字体 2026.10.20
-    CToolTipCtrl    m_tipIcon;                          // 自管 tooltip（tracking 模式）2026.10.23
+
+    HWND            m_hwndTip;                          // 自绘 tooltip 窗 QTIconTip（v1.0.134 弃 tooltips_class32：实机被窗口管控工具针对「闪都没有闪」）2026.11.13
     TCHAR           m_szTipText[1024];                  // tooltip 文本固定缓冲（TRACKACTIVATE 显示期间 tooltip 直接读本缓冲，CString 重赋值会释放旧串致悬空指针崩溃，改固定缓冲永不过期 2026.10.28）
-    TOOLINFO        m_tiTip;                            // tracking 工具项 2026.10.23
     int             m_iTipPendingItem;                  // 悬停稳定计时中的项（-1 无）2026.10.23
     BOOL            m_bTipShown;                        // tooltip 当前是否显示 2026.10.23
     CPoint          m_pntLastMouse;                     // 最近一次鼠标客户区坐标（tooltip 定位锚点，-1 表示尚无）2026.10.23
@@ -143,11 +142,13 @@ struct QT_WND_ROW {
 
 class CMyWndListCtrl : public CListCtrl {
 public:
+    friend class CQuickToolDlg;                     // ApplyTheme 同步窗口列表图像列表/视图底色 2026.11.10
     CMyWndListCtrl();
     void SetOwner(CQuickToolDlg* a_pOwner);
     void Init();                                        // 字体/图像列表/单列（Create 成功后调用一次）
     void Refresh();                                     // 重新枚举窗口并同步前台选中态（1s 周期+唤出即刷）
     void HandleShellEvent(UINT a_uCode, HWND a_hWnd);   // Shell 钩子事件（HSHELL_REDRAW/FLASH）：已列窗口图标+标题行级就地刷新（消息驱动免轮询）2026.10.30
+    void HideRowTip();                                  // 隐藏行 tooltip 并清行号（贴边收缩收口/按下即撤共用）2026.11.17
     void AdjustColumnWidth();                           // 单列宽=客户区宽（布局时调用）
 protected:
     static HICON GetWndSmallIcon(HWND a_hWnd);          // 取窗口小图标（WM_GETICON→GCLP→QUERYDRAGICON 兜底）
@@ -161,6 +162,12 @@ protected:
     HWND    RowHwnd(int a_iRow) const;                  // 显示行 → 代表 hwnd（组行=组首；越界 NULL）2026.10.30
     int     HitNearestRow(CPoint a_pnt);                // 客户点按 y 吸附可见行（行空白段右键兜底，任务5）2026.10.31
     CString WndExeKey(HWND a_hWnd);                     // hwnd→exe 全路径小写（带会话缓存，失败空）2026.10.30
+    // v1.0.135 行悬停 tooltip（自绘 QTIconTip 同款窗，同 Rust v2.0.69）2026.11.13
+    HWND    m_hwndTipRow;                               // 自绘 tooltip 窗句柄（NULL 未建）
+    int     m_iTipRow;                                  // 当前 tooltip 行（-1 无）2026.11.13
+    BOOL    m_bTipTracked;                              // TME_LEAVE 武装态 2026.11.13
+    CPoint  m_pntTipAnchor;                             // tooltip 锚点（客户坐标）2026.11.13
+    afx_msg void OnMouseLeave();                        // 伪 LEAVE 光标复核+行 tooltip 隐藏（v1.0.135）
     BOOL    WndInGroup(HWND a_hWnd, HWND a_hRep);       // hwnd 是否属于 hRep 所在折叠组（同 exe 键）2026.10.30
     void    ActivateWnd(HWND a_hWnd);                   // 激活/最小化共享路径（自 ActivateRow 抽取，实例菜单复用）2026.10.30
     BOOL    IsWndActivated(HWND a_hWnd) const;          // 已激活判定（属主链+前台飘走兜底，Explorer 语义）2026.10.30
@@ -169,7 +176,7 @@ protected:
     void    ApplyCollapseState();                       // 显示层派生：按 m_mapCollapsed 从窗口粒度序合成/重建显示行 2026.10.30
     void    TrackInstanceMenu(int a_iRow);              // 组行悬停实例菜单（TPM_RETURNCMD→ActivateWnd）2026.10.30
     void    CollectRecentDocs(const CString& a_sExe, CStringArray& a_aPaths);  // Recent 历史文档扫描（30s 缓存+100ms 预算）2026.10.30
-    BOOL    CreateWndDragImage(int a_iRow);             // FR-1 拖出拖拽像：行图标 16x16 单图列表 2026.10.30
+    HICON ExtractWndRowIcon(int a_iRow);                // 拖出行图标：行程序 16x16 图标（QtDragGhost 拖影窗显示）2026.11.09
     void    FinishDragOut();                            // FR-1 拖出收尾：图标区落地/静默中止（零副作用）2026.10.30
     void    KillHover();                                // 清悬停计时（悬停与拖拽互斥）2026.10.30
     CString PidImageName(DWORD a_dwPid);                // pid→进程映像名原始大小写（Toolhelp32 快照带缓存，失败空）2026.10.31
@@ -203,7 +210,6 @@ protected:
     BOOL       m_bRefreshPending;                       // 拖动期挂起的刷新（松手补一次）2026.10.30
     DWORD      m_dwThumbTick;                           // 最近一次 SB_THUMBTRACK 时刻（5s 自清基准）2026.10.30
     BOOL       m_bDragOut;                              // FR-1 拖出列表进行中（粘性：置位后本次不回内）2026.10.30
-    CImageList m_ilDrag;                                // FR-1 拖出拖拽像（用后销毁）2026.10.30
     CString    m_sRecentKey;                            // Recent 缓存键（exe 全路径）2026.10.30
     DWORD      m_dwRecentTick;                          // Recent 缓存时刻（30s）2026.10.30
     CStringArray m_aRecentCache;                        // Recent 缓存结果 2026.10.30
@@ -421,6 +427,8 @@ protected:
     CArray<HWND,HWND>   m_aShownDesktopHwnds; // 显示桌面时被压下的窗口句柄清单 2026.10.30
     DWORD               m_dwEdgeWakeTick;   // 贴边唤出时刻（保持期不收缩/伪离开忽略/保持期解除遮挡的基准）2026.10.27
     DWORD               m_dwLastShrinkTick; // 最近一次贴边收缩时刻（防振荡闸：闸期内忽略再唤出）2026.10.28
+    int                 m_iLastScreenWidth=0;  // 上拍主屏宽缓存（缩放比/分辨率变化检测；0=未初始化首拍不触发）2026.11.11
+    int                 m_iLastScreenHeight=0; // 上拍主屏高缓存（同上）2026.11.11
     DWORD               m_dwLastRebuildTick;// 最近一次图标分组控件重建时刻（限频≥1s 防高频销毁重建）2026.10.28
     DWORD               m_dwTmeRearmTick;   // 上次 TME_LEAVE 重新武装时刻（≥200ms 限频，防伪回执风暴）2026.10.28
     BOOL                m_bCtxMenuOpen;     // 上下文菜单弹出中：贴边收缩判定挂起（菜单光标在窗外=离开保持区，收缩会把菜单属主一并隐藏）2026.10.31
@@ -463,6 +471,7 @@ public:
     void ResetIconGroupsHidden();       // 收缩态重建图标分组控件（限频≥1s，防高频销毁重建）2026.10.28
     LRESULT OnEdgeBarNotify(WPARAM a_wParam, LPARAM a_lParam);  // 边条唤出通知（同步；参数 a_ 前缀 FR-6.13）2026.10.21
     LRESULT OnSelfPunchTest(WPARAM a_wParam, LPARAM a_lParam);  // 前台拳节流自测钩子（参数 a_ 前缀 FR-6.13）：外部 post WM_APP+310（wParam=次数，缺省 5）以「出拳→还原前台」连击 ForceWindowForeground，供 PUNCH/PUNCH-SKIP 日志取证；QTL_selftest.flag 无则零操作 2026.11.03
+    LRESULT OnStartupPrivilegeCheck(WPARAM a_wParam, LPARAM a_lParam);  // 启动期低完整性检测→询问提权重启/告知无法写入（WM_APP+311；参数 a_ 前缀 FR-6.13）：自身 IL 低于 MEDIUM 才提示，拒绝/失败持久化 StartupElevateDeclined 2026.11.17
     BOOL ExpandAtEdge(int a_iX,int a_iY,int a_iW,int a_iH); // 贴边唤出展开（FALSE=防振荡闸拦下未唤出）：原子显示+TOPMOST→可见补提→激活组合拳→遮挡校验重试（全屏让位）2026.10.23
     void EnsureMainTopmost(BOOL a_bAllow);  // 展开期主窗置顶维护（状态不符才动窗口）2026.10.23
     BOOL IsCoveredAbove();                 // 主窗上方是否有其它进程可见窗口遮挡（唤出校验/维护用，只信实测不信 API 返回值）2026.10.23

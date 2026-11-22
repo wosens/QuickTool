@@ -73,8 +73,9 @@ BOOL CTrayIcon::Create(CWnd* pWnd, UINT uCallbackMessage, LPCTSTR szToolTip,
     //Make sure we avoid conflict with other messages
     ASSERT(uCallbackMessage >= WM_USER);
 
-    //Tray tooltip 长度上限 = szTip 实际容量（128 TCHAR），不再用旧 64/260 口径（FR-5.3）2026.11.06
-    ASSERT(szToolTip != NULL && _tcslen(szToolTip) < _countof(m_tnd.szTip));
+    //Tray tooltip 超长不终止进程：改 _tcsncpy_s+_TRUNCATE 截断（原仅 Debug 断言护长，
+// Release 超长走 CRT 无效参数处理器直接崩溃，审查 low）2026.11.08
+    ASSERT(szToolTip != NULL);
 
     // load up the NOTIFYICONDATA structure
     m_tnd.cbSize = sizeof(NOTIFYICONDATA);
@@ -83,7 +84,7 @@ BOOL CTrayIcon::Create(CWnd* pWnd, UINT uCallbackMessage, LPCTSTR szToolTip,
     m_tnd.hIcon  = icon;
     m_tnd.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     m_tnd.uCallbackMessage = uCallbackMessage;
-    _tcscpy_s(m_tnd.szTip,_countof(m_tnd.szTip), szToolTip);   // 260 越界隐患改实容量（FR-5.3）2026.11.06
+    _tcsncpy_s(m_tnd.szTip,_countof(m_tnd.szTip), szToolTip, _TRUNCATE);   // 超长自动截断不终止进程（_tcscpy_s 实容量拷贝遇超长提示仍触发 CRT 无效参数，审查 low）2026.11.08
 
     // Set the tray icon
     VERIFY(m_bEnabled = Shell_NotifyIcon(NIM_ADD, &m_tnd));
@@ -191,7 +192,7 @@ BOOL CTrayIcon::SetTooltipText(LPCTSTR pszTip)
     if (!m_bEnabled) return FALSE;
 
     m_tnd.uFlags = NIF_TIP;
-    _tcscpy_s(m_tnd.szTip,_countof(m_tnd.szTip), pszTip);   // 260 越界隐患改实容量（FR-5.3）2026.11.06
+    _tcsncpy_s(m_tnd.szTip,_countof(m_tnd.szTip), pszTip, _TRUNCATE);   // 同 Create：超长自动截断不终止进程 2026.11.08
 
     return Shell_NotifyIcon(NIM_MODIFY, &m_tnd);
 }
@@ -224,11 +225,14 @@ BOOL CTrayIcon::SetNotificationWnd(CWnd* pWnd)
     ASSERT(pWnd && ::IsWindow(pWnd->GetSafeHwnd()));
 
     // Shell 不接受 NIM_MODIFY 换通知窗：先删图标→改 hWnd→按完整标志重加（FR-5.4）2026.11.06
+// NIM_DELETE 返回值有意忽略：删失败（图标本就不在/已被系统回收）不阻断重加路径
     Shell_NotifyIcon(NIM_DELETE, &m_tnd);
     m_tnd.hWnd = pWnd->GetSafeHwnd();
     m_tnd.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
 
-    return Shell_NotifyIcon(NIM_ADD, &m_tnd);
+// 重加失败同步 m_bEnabled：托盘图标已不存在，对象不得再报告可用（否则 SetToolTip 等静默失败）2026.11.08
+    m_bEnabled = Shell_NotifyIcon(NIM_ADD, &m_tnd);
+    return m_bEnabled;
 }
 
 CWnd* CTrayIcon::GetNotificationWnd() const
@@ -271,12 +275,21 @@ LRESULT CTrayIcon::OnTrayNotification(WPARAM wParam, LPARAM lParam)
     {
         if(!m_tnd.uID) return 0;                              // 未加载菜单绝不取项发命令（FR-5.1）2026.11.06
         if (!menu.LoadMenu(m_tnd.uID)) return 0;
-        if (!(pSubMenu = menu.GetSubMenu(0))) return 0;
 
         // double click received, the default action is to execute first menu item
-        // 顶层首项是弹出菜单：取子菜单首项命令 ID（原 menu.GetMenuItemID(0) 返回 -1 发非法命令）
+// 首项为弹出子菜单：取子菜单首项命令 ID；顶层首项是普通命令项时 GetSubMenu(0) 为 NULL，
+// 回退取 menu.GetMenuItemID(0)（直接 return 0 丢双击默认动作，审查 low）2026.11.08
+        UINT uCmdId = 0;
+        if ((pSubMenu = menu.GetSubMenu(0)) != NULL)
+            uCmdId = pSubMenu->GetMenuItemID(0);
+        else
+            uCmdId = menu.GetMenuItemID(0);
+        if (uCmdId == (UINT)-1 || uCmdId == 0) {   // 仍是弹出项(-1)/分隔线(0)：无有效命令可发
+            menu.DestroyMenu();
+            return 0;
+        }
         ::SetForegroundWindow(m_tnd.hWnd);
-        ::SendMessage(m_tnd.hWnd, WM_COMMAND, pSubMenu->GetMenuItemID(0), 0);
+        ::SendMessage(m_tnd.hWnd, WM_COMMAND, uCmdId, 0);
         menu.DestroyMenu();
     }
 
