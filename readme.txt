@@ -1,5 +1,5 @@
-﻿版本：v1.0.139
-累计编译：133
+﻿版本：v1.0.142
+累计编译：136
 
 
 
@@ -257,3 +257,12 @@
 
 2026.11.17  v1.0.139
 1.新增启动期低完整性自动检测与提权引导（用户需求：软件以 Low 方式运行时提示是否提升权限，无法提升则告知可能无法写入文件）：OnInitDialog 末尾 post WM_APP+311 延迟到首帧后检测自身完整性（复用 QtProcessIntegrityLevel），低于 MEDIUM（0x2000，如沙箱/受限容器以 Low 运行）才弹双语询问框；确认后 runas 提权重启（同托盘链 v1.0.123 模式：释放单实例互斥+PostQuitMessage 交接新实例，新实例为 HIGH 不再触发本链）；提升失败（含 UAC 被拒 1223）弹告知框说明后果；拒绝/失败均持久化 [General] StartupElevateDeclined=1 不再打扰（删该键可重置提示；Low 下受 No-Write-Up 限制可能写不进配置，此时表现为每次启动提示一次）；由本程序启动的子进程继承其完整性级别——宿主提权后所启动的程序自然获得较高权限；新双语词条 QT_TXT_MSG_LOWIL_ASK/FAIL；修复 QtProcessIntegrityLevel 两段式首查潜伏 bug（GetTokenInformation NULL 缓冲佰返 FALSE，与长度判断 && 短路致佰返回 0，v1.0.123 起托盘链抑制分支从未真触发，17 条 suppressed 日志全为 declined 兜底、IL 0x 零命中），版本同步 v1.0.139 - QuickToolDlg.cpp QuickToolDlg.h stdafx.h QuickTool.rc readme.txt
+
+2026.11.22  v1.0.140
+1.新增窗口列表折叠开关（用户需求：树与任务列表之间拖动条中央显示向下小箭头，点击隐藏拖动条+任务列表，底部出现向上小箭头点击还原，支持持久化；折叠期间任务列表不再刷新，显示后恢复）：分隔条 TreeVSplitterProc 升级——中央 32x4 命中区（QT_VSPLIT_ARROW_HALF_W）展开态画向下箭头（悬停淡高亮+普通箭头光标，其余区域仍 IDC_SIZENS 拖动语义），点击进新 ToggleWndListCollapsed 切换折叠态并落盘；折叠态布局（LayoutIconPanel 新分支）：列表+拖动条整藏、树吃满纵向区域、分隔条转为贴树底的 4px「还原把手」恒显画向上箭头（点击还原回原高度并重启刷新）；持久化 [General] WndListCollapsed（LoadConfig 读入+SaveWndListHeight 随高度一并落盘）；刷新冻结三入口：OnTimer 周期刷（折叠不计数触发）/ExpandAtEdge 唤出即刷/OnShellHook 钩子行刷均加 !m_bWndListCollapsed 闸，还原后由唤出/周期拍自然恢复最新窗口集；折叠期间拖动条拖高禁用（把手仅点击还原）；版本同步 v1.0.140（stdafx.h/QuickTool.rc 五处/readme.txt 首行+本条） - QuickToolDlg.cpp QuickToolDlg.h stdafx.h QuickTool.rc readme.txt
+
+2026.11.23  v1.0.141
+1.修复折叠还原把手不可见不可用（用户「点完向下的箭头后任务列表消失了，向上的箭头没看到在哪里，怎么恢复」）：v1.0.140 折叠态把手沿用展开态 4px sliver 高度，居中向上三角仅 ±1px 且顶点出界被客户区裁剪，视觉上不存在——本版把手改 14px 完整按钮（新 QT_VSPLIT_REST_H）：贴树底整宽、1px 内缩灰边框+crCtrlBk 按钮底（悬停 crIconHot 高亮）+按钮内居中向上三角，整条=点击命中区+普通箭头光标（展开态命中区/箭头行为不变，拖动期悬停误绘防护）；折叠态布局占位改「仅扣把手 14px」（原 iListH=0 树吃满无按钮空间，现预留还原即刻放得下列表）；版本同步 v1.0.141 - QuickToolDlg.cpp stdafx.h QuickTool.rc readme.txt
+
+2026.11.23  v1.0.142
+1.修折叠态树与把手间空白（用户「点击向下按钮后任务列表都空出来了，应该让树状控件填充这个位置，保留下面的向上箭头即可」）：v1.0.141 折叠态占位 hack（iListH 保留列表全高）使树底=rcTree.bottom−列表高−条高，树与底部还原把手之间整段露背景空白——本版折叠态 iListH=0（树矩形按树侧全高计算）+把手摆放后 rcTreeTop.bottom=rcBar.top（树底=把手上沿），树填满原列表腾出的区域、底部仅留 14px 向上箭头还原把手；把手绘制/命中/悬停/还原链/刷新冻结三入口闸均未动；版本同步 v1.0.142 - QuickToolDlg.cpp stdafx.h QuickTool.rc readme.txt

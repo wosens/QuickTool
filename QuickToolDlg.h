@@ -350,6 +350,7 @@ protected:
     static LRESULT CALLBACK TreeVSplitterProc(HWND a_hWnd,UINT a_uMsg,WPARAM a_wParam,LPARAM a_lParam); // 树↔窗口列表竖分隔条窗口过程 2026.10.27
     void InitWndList();                                     // 创建树下方窗口列表+竖向分隔条 2026.10.27
     void SaveWndListHeight();                               // 窗口列表高度持久化 [General]WndListHeight 2026.10.27
+    void ToggleWndListCollapsed();                          // 分隔条箭头点击切换窗口列表折叠态+持久化（折叠=列表藏且刷新冻结）2026.11.22
     int                 m_iIconMouseItem;                   // 图标区右键所在项索引 2026.10.20
     int                 m_iIconMouseGroup;                  // 图标区右键所在分组索引 2026.10.26
     BOOL                m_bIconRight;                       // 图标区当前是否在右侧（镜像布局）2026.10.20
@@ -361,6 +362,10 @@ protected:
     HWND                m_hVSplitter;       // 树↔窗口列表竖向分隔条 2026.10.27
     int                 m_iWndListHeight;   // 窗口列表高度（持久化 [General]WndListHeight）2026.10.27
     BOOL                m_bVSplitDrag;      // 竖向分隔条拖动中 2026.10.27
+    BOOL                m_bWndListCollapsed;    // 窗口列表折叠态（持久化 [General]WndListCollapsed；折叠=列表与拖动条藏、刷新冻结，仅剩还原把手）2026.11.22
+    CRect               m_rcVSplitArrow;        // 分隔条中央箭头命中区（分隔条客户坐标；展开画向下箭头/折叠画向上箭头）2026.11.22
+    BOOL                m_bVSplitArrowHover;    // 分隔条箭头悬停中（悬停高亮重绘）2026.11.22
+    BOOL                m_bVSplitTrackLeave;    // 分隔条 TME_LEAVE 已武装（防重复 TrackMouseEvent）2026.11.22
     CPoint              m_pntVSplitLast;    // 竖向分隔条拖动的上一次鼠标屏幕坐标 2026.10.27
     int                 m_iWndListTick;     // 窗口列表周期刷新计数（200ms×5≈1s）2026.10.27
     CSysAreaWnd         m_wndSysArea;       // 主窗底部系统区带（托盘镜像+时钟，FR-5）2026.10.30

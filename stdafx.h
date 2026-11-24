@@ -45,7 +45,7 @@ typedef std::list<CString> CListString;   // 基础类型显式 std:: 限定（F
 
 
 const CString DEF_APPLICATION_TITLE =_T("闪现");      // 软件名中文来源；英文模式经 QtAppTitle() 显示"QuickTool" 2026.10.22
-const CString DEF_APPLICATION_VER   =_T("v1.0.139");  // 版本串（详细改版史以 readme.txt 为准，本行不赘述）2026.11.17
+const CString DEF_APPLICATION_VER   =_T("v1.0.142");  // 版本串（详细改版史以 readme.txt 为准，本行不赘述）2026.11.17
 CString QtAppTitle();  // 按当前语言返回软件名：英文"QuickTool"/中文"闪现"（主窗标题/标题栏 tooltip/关于窗共用）2026.10.22
 BOOL QtThreadInMenuMode();  // 本线程是否处于 TrackPopupMenu 菜单模态（可见 #32768 菜单窗在场检测，v1.0.106 换判据防 GUI_INMENUMODE 残留冻死置顶维护）：模态循环期间 WM_TIMER 照常分发，置顶维护入口据此冻结 z 序操作（实现在 QuickToolDlg.cpp）
 BOOL QtDragInProgress();    // v1.0.119 拖放进行期停火判据：跨进程拖放（资源管理器拖文件到树/图标区）期间置顶重申/对抗压制/出拳抢前台/AttachThreadInput 都会打断源进程 DoDragDrop 模态循环致拖放中断（实现在 QuickToolDlg.cpp）

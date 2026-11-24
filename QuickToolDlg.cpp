@@ -42,6 +42,8 @@ BOOL CreateShortcut(CString sPath, CString sLinkPath);  // 创建快捷方式（
 #define QT_ICON_DRAG_TICK    30       // 拖动看护周期 ms 2026.10.27
 #define QT_TREEVSPLIT_CLASS  _T("QTTreeVSplitter")  // 树↔窗口列表竖向分隔条窗口类 2026.10.27
 #define QT_VSPLIT_H          4        // 竖向分隔条高度（像素）2026.10.27
+#define QT_VSPLIT_REST_H     14       // 折叠态还原把手高度（完整按钮：边框+居中向上箭头）2026.11.23
+#define QT_VSPLIT_ARROW_HALF_W  16    // 分隔条中央箭头命中区半宽（像素，命中区=全条高）2026.11.22
 #define QT_WNDLIST_MIN_H     40       // 窗口列表最小高度（约两行）2026.10.27
 #define QT_WNDLIST_DEF_H     140      // 窗口列表缺省高度（未保存记录时用）2026.10.27
 #define QT_TREE_MIN_H        40       // 树最小保留高度（列表最多占到剩这么多）2026.10.27
@@ -2032,6 +2034,7 @@ void CQuickToolDlg::LoadConfig(){
         g_eQtLang =(QT_LANG)iniFile.GetInt(_T("General"),_T("Lang"),QT_LANG_ZH);       // 界面语言 2026.10.22
         g_eQtTheme=(QT_THEME)iniFile.GetInt(_T("General"),_T("Theme"),QT_THEME_LIGHT); // 界面主题 2026.10.22
         m_iWndListHeight=iniFile.GetInt(_T("General"),_T("WndListHeight"),QT_WNDLIST_DEF_H); // 窗口列表高度 2026.10.27
+        m_bWndListCollapsed=iniFile.GetInt(_T("General"),_T("WndListCollapsed"),0)?TRUE:FALSE; // 窗口列表折叠态（非 0=折叠）2026.11.22
         // v1.0.128 强制迁移（2026.11.10，Win32 API 直写绕开 CIniFile 不确定性）：旧值 0
         // 系 v1.0.121 时代自动提权默认所写——该默认造成 HIGH 宿主下 MEDIUM explorer
         // 拖放被 UIPI 拦（拖放无法接收）；迁移为 1 后不再自动提权（拖放优先）
@@ -2112,6 +2115,9 @@ CQuickToolDlg::CQuickToolDlg(CWnd* pParent /*=NULL*/)
     m_hVSplitter=NULL;                  // 树↔窗口列表竖向分隔条 2026.10.27
     m_iWndListHeight=QT_WNDLIST_DEF_H;  // 窗口列表高度（LoadConfig 覆盖）2026.10.27
     m_bVSplitDrag=FALSE;                // 竖向分隔条拖动中 2026.10.27
+    m_bWndListCollapsed=FALSE;          // 窗口列表折叠态（LoadConfig 覆盖）2026.11.22
+    m_bVSplitArrowHover=FALSE;          // 分隔条箭头悬停高亮 2026.11.22
+    m_bVSplitTrackLeave=FALSE;          // 分隔条 TME_LEAVE 跟踪标志 2026.11.22
     m_pntVSplitLast=CPoint(0,0);        // 竖向分隔条拖动基准点 2026.10.27
     m_iWndListTick=0;                   // 窗口列表周期刷新计数 2026.10.27
     m_iSysAreaH=0;                      // 系统区高度（InitIconPanel 按主屏 DPI 算定一次）2026.10.30
@@ -2843,7 +2849,7 @@ BOOL CQuickToolDlg::ExpandAtEdge(int a_iX,int a_iY,int a_iW,int a_iH){
         }
     }
     RedrawWindow(NULL,NULL,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN|RDW_UPDATENOW);
-    if(m_wndList.GetSafeHwnd()) m_wndList.Refresh();   // 唤出即刷窗口列表（列表随主窗可见）2026.10.27
+    if(m_wndList.GetSafeHwnd() && !m_bWndListCollapsed) m_wndList.Refresh();   // 唤出即刷窗口列表（折叠态冻结不刷）2026.10.27/11.22
     // 唤出自检收口 2026.10.28（v1.0.68，缺陷①）：注入样式可能在收缩隐藏期再次落上，
     // 200ms 自愈首拍前用户已点到透明主窗（看得见点不着/全透明）——唤出完成处立即复核摘除；
     // TOPMOST 位未亮（管控静默吞 z 提升）时不再等 200ms 维护拍，直接激活组合拳兜底
@@ -3799,7 +3805,7 @@ void CQuickToolDlg::OnTimer(UINT_PTR nIDEvent){
         m_iWndListTick++;
         if(m_iWndListTick>=5){
             m_iWndListTick=0;
-            if(IsWindowVisible()) m_wndList.Refresh();
+            if(IsWindowVisible() && !m_bWndListCollapsed) m_wndList.Refresh();   // 折叠态冻结不刷（还原时唤出/展开即刷）2026.11.22
         }
     }
     // 底部系统区带（托盘镜像+时钟，FR-5）2026.10.30：仅展开可见时喂帧（内部每 5 拍≈1s
@@ -5706,9 +5712,13 @@ void CMyWndListCtrl::OnNMCustomdraw(NMHDR* pNMHDR, LRESULT* pResult) {
 LRESULT CALLBACK CQuickToolDlg::TreeVSplitterProc(HWND a_hWnd, UINT a_uMsg, WPARAM a_wParam, LPARAM a_lParam) {
     CQuickToolDlg* pOwner = (CQuickToolDlg*)::GetWindowLongPtr(a_hWnd, GWLP_USERDATA);
     if (a_uMsg == WM_LBUTTONDOWN) {
-        if (pOwner) {
+        CPoint pnt((short)LOWORD(a_lParam), (short)HIWORD(a_lParam));
+        if (pOwner && pOwner->m_rcVSplitArrow.PtInRect(pnt)) {
+            pOwner->ToggleWndListCollapsed();       // 箭头点击：折叠列表（画向下箭头时）/还原列表（画向上箭头时）2026.11.22
+            return 0;
+        }
+        if (pOwner && !pOwner->m_bWndListCollapsed) {
             pOwner->m_bVSplitDrag = TRUE;
-            CPoint pnt((short)LOWORD(a_lParam), (short)HIWORD(a_lParam));
             ::ClientToScreen(a_hWnd, &pnt);         // 按下点转屏幕坐标作帧间位移基准
             pOwner->m_pntVSplitLast = pnt;
             ::SetCapture(a_hWnd);
@@ -5729,7 +5739,29 @@ LRESULT CALLBACK CQuickToolDlg::TreeVSplitterProc(HWND a_hWnd, UINT a_uMsg, WPAR
                 pOwner->m_iWndListHeight = iNew;
                 pOwner->LayoutIconPanel();          // 上限（给树留最小高度）由布局夹取
             }
+            return 0;
         }
+        // 箭头悬停高亮（进入/离开命中区各重绘一次；折叠还原把手悬停同路径）2026.11.22
+        if (pOwner && !pOwner->m_bVSplitDrag) {
+            CPoint pnt((short)LOWORD(a_lParam), (short)HIWORD(a_lParam));
+            BOOL bHover = pOwner->m_rcVSplitArrow.PtInRect(pnt) ? TRUE : FALSE;
+            if (bHover != pOwner->m_bVSplitArrowHover) {
+                pOwner->m_bVSplitArrowHover = bHover;
+                ::InvalidateRect(a_hWnd, NULL, FALSE);
+            }
+            if (!pOwner->m_bVSplitTrackLeave) {
+                TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, a_hWnd, 0 };
+                if (::TrackMouseEvent(&tme)) pOwner->m_bVSplitTrackLeave = TRUE;
+            }
+        }
+        return 0;
+    }
+    if (a_uMsg == WM_MOUSELEAVE) {
+        if (pOwner && pOwner->m_bVSplitArrowHover) {
+            pOwner->m_bVSplitArrowHover = FALSE;
+            ::InvalidateRect(a_hWnd, NULL, FALSE);
+        }
+        if (pOwner) pOwner->m_bVSplitTrackLeave = FALSE;
         return 0;
     }
     if (a_uMsg == WM_LBUTTONUP) {
@@ -5741,7 +5773,9 @@ LRESULT CALLBACK CQuickToolDlg::TreeVSplitterProc(HWND a_hWnd, UINT a_uMsg, WPAR
         return 0;
     }
     if (a_uMsg == WM_PAINT) {
-        // 分隔条自绘底色随主题（同图标区分隔条做法）2026.10.27
+        // 分隔条自绘底色随主题（同图标区分隔条做法）2026.10.27；中央箭头按钮：
+        // 展开态=分隔条中央向下箭头（点击折叠列表）；折叠态=还原把手画边框按钮+
+        // 居中向上箭头（整条可点，点击还原列表）2026.11.22/23
         PAINTSTRUCT ps;
         HDC hDC = ::BeginPaint(a_hWnd, &ps);
         RECT rc;
@@ -5751,11 +5785,62 @@ LRESULT CALLBACK CQuickToolDlg::TreeVSplitterProc(HWND a_hWnd, UINT a_uMsg, WPAR
             ::FillRect(hDC, &rc, hBr);
             ::DeleteObject(hBr);
         }
+        if (pOwner) {
+            CPoint pntCenter((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2);
+            BOOL bUp = pOwner->m_bWndListCollapsed;         // 折叠态把手画向上箭头，展开画向下
+            CRect rcBtn;
+            if (bUp) {
+                // 折叠态：还原把手=完整按钮（内缩 1px 边框+按钮底），视觉上明确是可点入口 2026.11.23
+                rcBtn = CRect(rc.left + 1, rc.top + 1, rc.right - 1, rc.bottom - 1);
+                HBRUSH hBrFace = ::CreateSolidBrush(pOwner->m_bVSplitArrowHover ? QtColors().crIconHot : QtColors().crCtrlBk);
+                if (hBrFace) {
+                    ::FillRect(hDC, rcBtn, hBrFace);
+                    ::DeleteObject(hBrFace);
+                }
+                ::FrameRect(hDC, rcBtn, (HBRUSH)::GetStockObject(GRAY_BRUSH));
+                pntCenter = CPoint((rcBtn.left + rcBtn.right) / 2, (rcBtn.top + rcBtn.bottom) / 2);
+            } else {
+                CRect rcHit = pOwner->m_rcVSplitArrow;
+                if (pOwner->m_rcVSplitArrow.IsRectEmpty()) {// 布局前首绘：按当前客户区现算命中区
+                    rcHit = CRect(pntCenter.x - QT_VSPLIT_ARROW_HALF_W, rc.top,
+                        pntCenter.x + QT_VSPLIT_ARROW_HALF_W, rc.bottom);
+                }
+                rcBtn = rcHit;
+                if (pOwner->m_bVSplitArrowHover) {          // 展开态悬停淡高亮底（双主题各配色）
+                    HBRUSH hBrHot = ::CreateSolidBrush(QtColors().crIconHot);
+                    if (hBrHot) {
+                        ::FillRect(hDC, rcBtn, hBrHot);
+                        ::DeleteObject(hBrHot);
+                    }
+                }
+            }
+            POINT aPts[3] = {
+                { pntCenter.x - QT_VSPLIT_ARROW_HALF_W / 2, pntCenter.y + (bUp ? 0 : -1) },
+                { pntCenter.x + QT_VSPLIT_ARROW_HALF_W / 2, pntCenter.y + (bUp ? 0 : -1) },
+                { pntCenter.x, pntCenter.y + (bUp ? -2 : 2) },
+            };
+            HPEN hPen = ::CreatePen(PS_SOLID, 1, QtColors().crAboutText);
+            if (hPen) {
+                HPEN hPenOld = (HPEN)::SelectObject(hDC, hPen);
+                HBRUSH hBrOld = (HBRUSH)::SelectObject(hDC, ::GetStockObject(NULL_BRUSH));
+                ::Polygon(hDC, aPts, 3);
+                ::SelectObject(hDC, hPenOld);
+                ::SelectObject(hDC, hBrOld);
+                ::DeleteObject(hPen);
+            }
+        }
         ::EndPaint(a_hWnd, &ps);
         return 0;
     }
     if (a_uMsg == WM_SETCURSOR) {
-        ::SetCursor(LoadCursor(NULL, IDC_SIZENS));
+        // 折叠态还原把手=整条按钮光标（点击语义）；展开态仅箭头命中区用普通箭头，其余上下缩放 2026.11.22/23
+        DWORD dwPos = ::GetMessagePos();
+        CPoint pnt((short)LOWORD(dwPos), (short)HIWORD(dwPos));
+        ::ScreenToClient(a_hWnd, &pnt);
+        if (pOwner && pOwner->m_rcVSplitArrow.PtInRect(pnt))
+            ::SetCursor(LoadCursor(NULL, IDC_ARROW));
+        else
+            ::SetCursor(LoadCursor(NULL, IDC_SIZENS));
         return TRUE;
     }
     return ::DefWindowProc(a_hWnd, a_uMsg, a_wParam, a_lParam);
@@ -5789,12 +5874,21 @@ void CQuickToolDlg::InitWndList() {
     }
 }
 
-// 保存窗口列表高度 2026.10.27
+// 保存窗口列表高度+折叠态 2026.10.27/11.22
 void CQuickToolDlg::SaveWndListHeight() {
     CIniFile iniFile;
     iniFile.Load(GetAppExePath() + _T("Config.ini"));
     iniFile.SetVarInt(_T("General"), _T("WndListHeight"), m_iWndListHeight);
+    iniFile.SetVarInt(_T("General"), _T("WndListCollapsed"), m_bWndListCollapsed ? 1 : 0);
     iniFile.Save();
+}
+
+// 切换窗口列表折叠态（分隔条箭头点击入口）2026.11.22：折叠=列表+分隔条隐藏、
+// 恢复把手贴树底（画向上箭头），还原时回原高度并重启周期刷新；状态持久化落盘
+void CQuickToolDlg::ToggleWndListCollapsed() {
+    m_bWndListCollapsed = !m_bWndListCollapsed;
+    SaveWndListHeight();
+    LayoutIconPanel();      // 重排树/分隔条/列表（折叠态布局见 LayoutIconPanel 分支）
 }
 
 // 初始化图标区控件（2026.10.26 起按分组动态创建列表，模板控件已移除）2026.10.20
@@ -5924,6 +6018,7 @@ void CQuickToolDlg::LayoutIconPanel(){
     if(iMaxList<0) iMaxList=0;
     if(iListH>iMaxList) iListH=iMaxList;
     if(rcTree.Height()<=QT_TREE_MIN_H) iListH=0;              // 窗口过小：藏列表保树
+    if(m_bWndListCollapsed) iListH=0;                         // 折叠态：树填满树侧、仅底部扣还原把手 2026.11.23
     CRect rcTreeTop=rcTree,rcVS=rcTree,rcList=rcTree;
     BOOL bListOn=(iListH>0 && m_wndList.GetSafeHwnd()!=NULL);
     if(bListOn){
@@ -5932,10 +6027,31 @@ void CQuickToolDlg::LayoutIconPanel(){
         rcVS.bottom=rcVS.top+QT_VSPLIT_H;
         rcList.top=rcVS.bottom;
     }
-    if(m_hVSplitter) ::ShowWindow(m_hVSplitter,bListOn?SW_SHOW:SW_HIDE);
-    if(m_wndList.GetSafeHwnd()) m_wndList.ShowWindow(bListOn?SW_SHOW:SW_HIDE);
-    if(bListOn && m_hVSplitter) ::MoveWindow(m_hVSplitter,rcVS.left,rcVS.top,rcVS.Width(),QT_VSPLIT_H,TRUE);
-    if(bListOn){
+    if(m_hVSplitter){
+        if(m_bWndListCollapsed){
+            // 折叠态：分隔条转「还原把手」贴树底——14px 完整按钮（边框+居中向上箭头，
+            // 整条可点、全把手普通箭头光标）。v1.0.140 沿用 4px sliver 且向上三角顶点
+            // 被客户区裁剪=用户找不到还原入口，v1.0.141 改完整按钮 2026.11.23
+            CRect rcBar=rcTree;
+            rcBar.top=rcTree.bottom-QT_VSPLIT_REST_H;
+            rcBar.bottom=rcTree.bottom;
+            ::ShowWindow(m_hVSplitter,SW_SHOW);
+            ::MoveWindow(m_hVSplitter,rcBar.left,rcBar.top,rcBar.Width(),QT_VSPLIT_REST_H,TRUE);
+            m_rcVSplitArrow=CRect(0,0,rcBar.Width(),QT_VSPLIT_REST_H);      // 整条=按钮命中区 2026.11.23
+            rcTreeTop.bottom=rcBar.top;     // 树底=把手上沿：树填充原列表腾出的区域 2026.11.23
+        } else {
+            ::ShowWindow(m_hVSplitter,bListOn?SW_SHOW:SW_HIDE);
+            if(bListOn){
+                ::MoveWindow(m_hVSplitter,rcVS.left,rcVS.top,rcVS.Width(),QT_VSPLIT_H,TRUE);
+                m_rcVSplitArrow=CRect(rcVS.Width()/2-QT_VSPLIT_ARROW_HALF_W,0,
+                    rcVS.Width()/2+QT_VSPLIT_ARROW_HALF_W,QT_VSPLIT_H);     // 命中区=分隔条客户坐标 2026.11.22
+            } else {
+                m_rcVSplitArrow.SetRectEmpty();                              // 列表整藏（窗口过小）：无箭头 2026.11.22
+            }
+        }
+    }
+    if(m_wndList.GetSafeHwnd()) m_wndList.ShowWindow((bListOn&&!m_bWndListCollapsed)?SW_SHOW:SW_HIDE);  // 折叠态恒藏（刷新冻结）2026.11.22
+    if(bListOn && !m_bWndListCollapsed){
         m_wndList.MoveWindow(rcList);
         m_wndList.AdjustColumnWidth();
     }
@@ -6929,7 +7045,7 @@ LRESULT CQuickToolDlg::OnFirstShowRefresh(WPARAM a_wParam, LPARAM a_lParam){   /
 // lParam=目标窗口句柄。仅转发窗口列表做行级刷新（标题/图标变化）；窗口集增删与前台选中态
 // 仍由既有 1s 快照同步负责——钩子不承担全集维护，职责单一，闲时零开销 2026.10.30
 LRESULT CQuickToolDlg::OnShellHook(WPARAM a_wParam, LPARAM a_lParam) {
-    if (m_wndList.GetSafeHwnd()) m_wndList.HandleShellEvent((UINT)a_wParam, (HWND)a_lParam);
+    if (m_wndList.GetSafeHwnd() && !m_bWndListCollapsed) m_wndList.HandleShellEvent((UINT)a_wParam, (HWND)a_lParam);  // 折叠态冻结不刷 2026.11.22
     return 0;
 }
 
