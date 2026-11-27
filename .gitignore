@@ -25,3 +25,7 @@ debug.log
 /QuickTool
 /02.编译验证.bat
 /doc
+__pycache__
+acl-repair-out
+BuildTmp147
+BuildTmp148

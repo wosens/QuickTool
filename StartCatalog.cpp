@@ -7,10 +7,11 @@
 
 // ==================== 常量 ====================
 #define QT_SM_RECENT_MAX        30      // 最近程序容量上限（C-1 决议）
-#define QT_SM_POOL_MAX          800     // 搜索池条目封顶
+#define QT_SM_POOL_MAX         1200     // 搜索池条目封顶（v1.0.147 800→1200：池并入软件内快捷方式后本机 677+开始菜单已触 800 顶）
 #define QT_SM_INDEX_TTL_MS   60000      // 池缓存 TTL
 #define QT_SM_INDEX_BUDGET_MS  500      // 单次重建时间预算（.lnk/CPL 阶段共享）
 #define QT_SM_APPS_BUDGET_MS  1000      // AppsFolder 阶段独立预算（.lnk 阶段常吃光共享预算致 0 应用入池）
+#define QT_SM_OWN_BUDGET_MS   500       // 软件内快捷方式阶段独立预算（同上先例；自建快捷方式是搜索第一梯队不可饿死）v1.0.147
 #define QT_SM_ICON_CACHE_MAX   200      // 图标缓存上限
 #define QT_SM_FLUSH_DEBOUNCE_MS 10000   // 主帧落盘防抖
 #define QT_SM_LINK_DEPTH          3     // 开始菜单目录递归深度上限
@@ -23,6 +24,9 @@ static LPCTSTR const g_aQtSmPin[4]={
 
 // 全局单实例（stdafx.h extern 声明）
 CQtAppCatalog g_theCatalog;
+
+// QTL 取证日志（旗标缺失 QtEdgeBarLog 内部零开销；实现见 QuickToolDlg.cpp，遮挡取证共用）
+void QtEdgeBarLog(LPCTSTR a_szFmt,...);
 
 // ==================== 文件内小工具 ====================
 
@@ -112,6 +116,67 @@ static CString QtTrimDesc(const CString& a_sDesc){
     sDesc.Trim(_T(" \r\n\t"));
     if(sDesc.GetLength()>QT_SM_DESC_MAX) sDesc=sDesc.Left(QT_SM_DESC_MAX);
     return sDesc;
+}
+
+// 纯数字序号名判定（001/023…）：软件内快捷方式文件名多为装载序号，无检索语义
+//（v1.0.147：序号名条目显示名/检索名改用目标 exe 名，文件名仅入关键词）
+static BOOL QtIsSeqName(const CString& a_sName){
+    int iLen=a_sName.GetLength();
+    if(iLen<=0) return FALSE;
+    for(int i=0;i<iLen;i++){
+        if(a_sName[i]<_T('0') || a_sName[i]>_T('9')) return FALSE;
+    }
+    return TRUE;
+}
+
+// shell 本地化显示名（v1.0.147）：开始菜单 .lnk 物理文件名多为英文（Accessories\Paint.lnk），
+// 中文名由 desktop.ini 定名（Explorer/开始菜单显示「画图」）。取法=SHParseDisplayName→
+// SHGFI_PIDL|SHGFI_DISPLAYNAME（内部=父 IShellFolder::GetDisplayNameOf(SHGDN_NORMAL)，与
+// 2026.11.24 取证 NameSpace().Items() 实测「画图」同源）；失败回落文件名去扩展名（旧行为）。
+// 尾缀 .lnk 防御性剥除（个别 shell 实现带扩展名返回）
+static CString QtShellDisplayName(LPCTSTR a_lpszPath){
+    LPITEMIDLIST pidl=NULL;
+    if(SUCCEEDED(::SHParseDisplayName(a_lpszPath,NULL,&pidl,0,NULL)) && pidl){
+        SHFILEINFO sfi;
+        ZeroMemory(&sfi,sizeof(sfi));
+        if(::SHGetFileInfo((LPCTSTR)pidl,0,&sfi,sizeof(sfi),SHGFI_PIDL|SHGFI_DISPLAYNAME)){
+            CString sName=sfi.szDisplayName;
+            ::CoTaskMemFree(pidl);
+            sName.Trim();
+            if(sName.GetLength()>4 && sName.Right(4).CompareNoCase(_T(".lnk"))==0)
+                sName=sName.Left(sName.GetLength()-4);
+            if(!sName.IsEmpty()) return sName;
+        }else{
+            ::CoTaskMemFree(pidl);
+        }
+    }
+    return QtNameFromPath(a_lpszPath);
+}
+
+// 系统应用口语别名表（v1.0.147）：目标 exe 小写文件名→追加检索关键词。弥合「系统定名 vs
+// 口语叫法」检索差——用户搜「画笔」找的实为系统「画图」（mspaint），显示名/文件名/目标名
+// 三键均不命中。按需增行保持短小；关键词统一小写入键
+struct QT_APP_ALIAS {
+    LPCTSTR lpszExe;    // 目标 exe 文件名（小写）
+    LPCTSTR lpszKeys;   // 追加关键词（空格分隔，中英混排）
+};
+static const QT_APP_ALIAS g_aQtAppAlias[]={
+    {_T("mspaint.exe"),_T("画笔 画图 paint")},
+};
+
+// 目标 exe 命中别名表则追加关键词（a_rsKeys 已小写或调用方随后统一转小写）
+static void QtAppendAliasKeys(LPCTSTR a_lpszTarget,CString& a_rsKeys){
+    CString sExe=a_lpszTarget;
+    int iSlash=sExe.ReverseFind(_T('\\'));
+    if(iSlash>=0) sExe=sExe.Mid(iSlash+1);
+    sExe.MakeLower();
+    for(int i=0;i<(int)(sizeof(g_aQtAppAlias)/sizeof(g_aQtAppAlias[0]));i++){
+        if(sExe==g_aQtAppAlias[i].lpszExe){
+            if(!a_rsKeys.IsEmpty()) a_rsKeys+=_T(" ");
+            a_rsKeys+=g_aQtAppAlias[i].lpszKeys;
+            return;
+        }
+    }
 }
 
 // ==================== 系统设置词条表（v1.0.98，对齐 Windows 搜索）2026.11.03 ====================
@@ -445,8 +510,12 @@ int CQtAppCatalog::AddPoolItem(const QT_APP_ITEM& a_itm){
     return (int)m_aPool.GetSize()-1;
 }
 
-// 开始菜单目录 .lnk 递归枚举（FindFirstFile 全路径 FindClose 还原；深度/预算双闸）
-void CQtAppCatalog::EnumStartLinks(const CString& a_sDir,int a_iDepth,DWORD a_dwDeadline){
+// 目录 .lnk 递归枚举（FindFirstFile 全路径 FindClose 还原；深度/预算双闸）。
+// a_bOwnNames=FALSE（开始菜单）：显示名取 shell 本地化名（Paint.lnk→「画图」），目标 exe 名
+// 入关键词保英文可搜（mspaint），命中口语别名表追加（「画笔」）；=TRUE（软件内 Icons 分组/
+// 树目录）：.lnk 文件名即用户认知名（序号名 001 无语义改用目标 exe 名），文件名+目标名+
+// shell 本地化名+描述全量入关键词 2026.11.24
+void CQtAppCatalog::EnumStartLinks(const CString& a_sDir,int a_iDepth,DWORD a_dwDeadline,BOOL a_bOwnNames){
     if(a_iDepth>QT_SM_LINK_DEPTH || ::GetTickCount()>a_dwDeadline) return;
     CString sFind=a_sDir;
     if(sFind.Right(1)!=_T("\\")) sFind+=_T("\\");
@@ -461,7 +530,7 @@ void CQtAppCatalog::EnumStartLinks(const CString& a_sDir,int a_iDepth,DWORD a_dw
         if(sItem.Right(1)!=_T("\\")) sItem+=_T("\\");
         sItem+=fd.cFileName;
         if(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY){
-            EnumStartLinks(sItem,a_iDepth+1,a_dwDeadline);
+            EnumStartLinks(sItem,a_iDepth+1,a_dwDeadline,a_bOwnNames);
             continue;
         }
         if(fd.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN|FILE_ATTRIBUTE_SYSTEM)) continue;
@@ -472,18 +541,40 @@ void CQtAppCatalog::EnumStartLinks(const CString& a_sDir,int a_iDepth,DWORD a_dw
         QtResolveShortcut(sItem,sTarget,sArgs,sWorkDir,sDesc);
         QT_APP_ITEM itm;
         itm.sDesc=QtTrimDesc(sDesc);
+        CString sLnkName=QtNameFromPath(sItem);         // .lnk 文件名（去目录去扩展名）
         if(QtIsAbsPath(sTarget) && sTarget.Right(4).CompareNoCase(_T(".exe"))==0){
-            itm.byKind=QT_APP_STARTMENU;
+            CString sTgtName=QtNameFromPath(sTarget);
+            itm.byKind=a_bOwnNames?QT_APP_OWN:QT_APP_STARTMENU;
             itm.sPath=sTarget;
             itm.sArgs=sArgs;
             itm.sWorkDir=sWorkDir;
-            itm.sName=QtNameFromPath(sTarget);
+            if(a_bOwnNames){
+                // 软件内：显示名=.lnk 文件名（序号名改目标 exe 名）；关键词=文件名+目标名+本地化名+描述
+                itm.sName=QtIsSeqName(sLnkName)?sTgtName:sLnkName;
+                itm.sKeys=sLnkName+_T(" ")+sTgtName+_T(" ")+QtShellDisplayName(sItem);
+                if(!itm.sDesc.IsEmpty()) itm.sKeys+=_T(" ")+itm.sDesc;
+                itm.sKeys.MakeLower();
+            }else{
+                // 开始菜单：显示名=本地化名；关键词=目标 exe 名（英文可搜）+别名
+                itm.sName=QtShellDisplayName(sItem);
+                itm.sKeys=sTgtName;
+                itm.sKeys.MakeLower();
+            }
+            QtAppendAliasKeys(sTarget,itm.sKeys);
             itm.sKey=sTarget;
             itm.sKey.MakeLower();
         }else{
-            itm.byKind=QT_APP_STARTMENU;
+            itm.byKind=a_bOwnNames?QT_APP_OWN:QT_APP_STARTMENU;
             itm.sPath=sItem;            // 目录/文档/UWP 等：直启 .lnk（保留 shell 全语义）
-            itm.sName=QtNameFromPath(sItem);
+            if(a_bOwnNames){
+                itm.sName=sLnkName;     // 文件夹/文档快捷方式：文件名即用户认知名
+                if(!itm.sDesc.IsEmpty()){
+                    itm.sKeys=itm.sDesc;
+                    itm.sKeys.MakeLower();
+                }
+            }else{
+                itm.sName=QtShellDisplayName(sItem);
+            }
             itm.sKey=sItem;
             itm.sKey.MakeLower();
         }
@@ -545,10 +636,11 @@ void CQtAppCatalog::EnumCpl(DWORD a_dwDeadline){
     pDesk->Release();
 }
 
-// 全量池重建（顺序：PIN → 开始菜单 → CPL → UWP → 设置词条 → Recent 补池；
-// PIN 提到最前：常用区激活依赖池内固定项在场，绝不可被池满截断 2026.11.03）
+// 全量池重建（顺序：PIN → 软件内快捷方式 → 开始菜单 → CPL → UWP → 设置词条 → Recent 补池；
+// PIN 提到最前：常用区激活依赖池内固定项在场，绝不可被池满截断 2026.11.03；软件内次之：
+// 用户自建快捷方式是「搜得到」的第一梯队，同目标与开始菜单去重时自建条目（含 .lnk 文件名/
+// 描述/别名多键）优先入池 2026.11.24）
 void CQtAppCatalog::BuildPool(){
-    DWORD dwDeadline=::GetTickCount()+QT_SM_INDEX_BUDGET_MS;
     // ① 4 条 PIN 固定项（常用区；渲染层直接 QtLS 现取保语言即时，池内这份供搜索命中/激活）
     static const QT_TXT aPinTxt[4]={QT_TXT_SM_CONTROL_PANEL,QT_TXT_SM_SETTINGS,QT_TXT_SM_LOGOFF,QT_TXT_SM_SHUTDOWN};
     for(int iPin=0;iPin<4;iPin++){
@@ -559,20 +651,23 @@ void CQtAppCatalog::BuildPool(){
         itm.sName=QtLS(aPinTxt[iPin]);
         AddPoolItem(itm);
     }
-    // ② 开始菜单 .lnk 递归
+    // ② 软件内快捷方式（Icons\ 分组目录+树目录列表；独立预算）
+    EnumOwnLinks(::GetTickCount()+QT_SM_OWN_BUDGET_MS);
+    // ③ 开始菜单 .lnk 递归 + ④ 控制面板命名空间（各自独立预算：软件内阶段常吃光共享截止——
+    // AppsFolder 同款教训，实测 242 条自建枚举先行后 sm/cpl 阶段 0 条入池 2026.11.25）
     for(int iDir=0;iDir<2;iDir++){
         TCHAR szDir[MAX_PATH]={0};
         if(FAILED(::SHGetFolderPath(NULL,(iDir==0)?CSIDL_PROGRAMS:CSIDL_COMMON_PROGRAMS,NULL,0,szDir))) continue;
-        EnumStartLinks(CString(szDir),1,dwDeadline);
+        EnumStartLinks(CString(szDir),1,::GetTickCount()+QT_SM_INDEX_BUDGET_MS,FALSE);
     }
-    // ③ 控制面板命名空间
-    EnumCpl(dwDeadline);
-    // ④ 应用（shell:AppsFolder：UWP+系统应用，「计算器」「记事本」等可搜可启）2026.11.03
-    // 独立预算：共享 dwDeadline 常被 ② .lnk 递归吃光，AppsFolder 首轮 Next 即出队→0 应用入池（实测 记事本/计算器 搜不到）
+    EnumCpl(::GetTickCount()+QT_SM_INDEX_BUDGET_MS);
+    // ⑤ 应用（shell:AppsFolder：UWP+系统应用，「计算器」「记事本」等可搜可启）2026.11.03
+    // 独立预算：共享 dwDeadline 常被 .lnk 递归吃光，AppsFolder 首轮 Next 即出队→0 应用入池（实测 记事本/计算器 搜不到）
     EnumAppsFolder(::GetTickCount()+QT_SM_APPS_BUDGET_MS);
-    // ⑤ 系统设置词条静态表（「删除」类深链，对齐 Windows 搜索）2026.11.03
+    // ⑥ 系统设置词条静态表（「删除」类深链，对齐 Windows 搜索）2026.11.03
     EnumSettings();
-    // ⑥ Recent 中不在前五者的 exe 补池（盘上已失效不补）
+    // ⑦ Recent 中不在前六者的 exe 补池（盘上已失效不补）；exe 名入关键词+口语别名
+    //（Recent 补池无 .lnk 上下文，搜「画笔」须由别名表命中 mspaint）v1.0.147
     for(int i=0;i<(int)m_aRecent.GetSize();i++){
         if((int)m_aPool.GetSize()>=QT_SM_POOL_MAX) break;
         if(FindByKey(m_aRecent[i].sKey)>=0) continue;
@@ -582,6 +677,9 @@ void CQtAppCatalog::BuildPool(){
         itm.sPath=m_aRecent[i].sPath;
         itm.sKey=m_aRecent[i].sKey;
         itm.sName=QtNameFromPath(m_aRecent[i].sPath);
+        itm.sKeys=itm.sName;
+        itm.sKeys.MakeLower();
+        QtAppendAliasKeys(m_aRecent[i].sPath,itm.sKeys);
         AddPoolItem(itm);
     }
 }
@@ -663,6 +761,43 @@ void CQtAppCatalog::EnumSettings(){
     }
 }
 
+// 软件内快捷方式枚举（QT_APP_OWN，v1.0.147）：①图标区各分组目录=exe 同目录 Icons\ 子目录
+// （~ 前缀=备份/恢复目录非展示组跳过；组内 .lnk 文件名序号无语义，检索走目标 exe 名/描述）；
+// ②树目录列表=Config.ini 节 [PathN] 键 Path（与主窗 LoadConfig/SaveConfig 同键同式，读不到
+// 时兜底 Shortcut\ 与主窗缺省一致）。独立预算：开始菜单/CPL 阶段常吃光共享预算（AppsFolder
+// 先例），自建快捷方式是「搜得到」的第一梯队不可饿死
+void CQtAppCatalog::EnumOwnLinks(DWORD a_dwDeadline){
+    // ① 图标区分组目录（EnumStartLinks 内部再递归 ≤3 层兼容嵌套）
+    CString sIconsRoot=GetAppExePath()+_T("Icons\\");
+    WIN32_FIND_DATA fd;
+    ZeroMemory(&fd,sizeof(fd));
+    HANDLE hFind=::FindFirstFile(sIconsRoot+_T("*"),&fd);
+    if(hFind!=INVALID_HANDLE_VALUE){
+        do{
+            if(_tcscmp(fd.cFileName,_T("."))==0 || _tcscmp(fd.cFileName,_T(".."))==0) continue;
+            if(!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+            if(fd.cFileName[0]==_T('~')) continue;      // ~backup/~recover-*：备份恢复目录不入池
+            EnumStartLinks(sIconsRoot+fd.cFileName,1,a_dwDeadline,TRUE);
+        }while(::FindNextFile(hFind,&fd));
+        ::FindClose(hFind);
+    }
+    // ② 树目录列表（[PathN] Path=…；上限 64 与主窗防御口径一致）
+    CStringArray aDirs;
+    CIniFile iniFile;
+    if(iniFile.Load(GetAppExePath()+_T("Config.ini"))){
+        int iCount=iniFile.GetInt(_T("General"),_T("PathCount"),0);
+        for(int i=0;i<iCount && i<64;i++){
+            CString sPath=iniFile.GetStr(Format(_T("Path%d"),i+1),_T("Path"),_T(""));
+            if(!sPath.IsEmpty()) aDirs.Add(sPath);
+        }
+    }
+    if((int)aDirs.GetSize()<=0) aDirs.Add(GetAppExePath()+_T("Shortcut\\"));
+    for(int i=0;i<(int)aDirs.GetSize();i++){
+        if(::GetTickCount()>a_dwDeadline) break;
+        EnumStartLinks(aDirs[i],1,a_dwDeadline,TRUE);
+    }
+}
+
 void CQtAppCatalog::EnsureIndex(BOOL a_bForce){
     if(!a_bForce && m_bIndexOk && ::GetTickCount()-m_dwIndexTick<QT_SM_INDEX_TTL_MS) return;
     EnsureRecentLoaded();
@@ -672,6 +807,26 @@ void CQtAppCatalog::EnsureIndex(BOOL a_bForce){
     SyncRecentToPool();           // BuildPool 已按近远同步过 Recent 补池项；统一再拍一遍保一致
     m_bIndexOk=TRUE;
     m_dwIndexTick=::GetTickCount();
+#ifdef QT_TEST_MUTEX
+    // 测试构建专用：池内容全量转储（QTL_log.flag 存在才落盘；交付构建无此代码路径）v1.0.147
+    {
+        int iCnt[7]={0};
+        for(int i=0;i<(int)m_aPool.GetSize() && i<QT_SM_POOL_MAX;i++) iCnt[m_aPool[i].byKind<7?m_aPool[i].byKind:0]++;
+        QtEdgeBarLog(_T("SM-POOL items=%d recent=%d sm=%d cpl=%d pin=%d uwp=%d set=%d own=%d"),
+            (int)m_aPool.GetSize(),iCnt[0],iCnt[1],iCnt[2],iCnt[3],iCnt[4],iCnt[5],iCnt[6]);
+        for(int i=0;i<(int)m_aPool.GetSize() && i<QT_SM_POOL_MAX;i++)
+            QtEdgeBarLog(_T("SM-POOL [%03d] k=%u name=%s keys=%s path=%s"),
+                i,m_aPool[i].byKind,(LPCTSTR)m_aPool[i].sName,(LPCTSTR)m_aPool[i].sKeys,(LPCTSTR)m_aPool[i].sPath);
+        const LPCTSTR aQtTestQuery[]={_T("画笔"),_T("画图"),_T("photoshop"),_T("飞书")};
+        for(int q=0;q<4;q++){
+            CArray<int,int> aQIdx;
+            int iN=Query(aQtTestQuery[q],aQIdx);
+            QtEdgeBarLog(_T("SM-QTEST [%s] hits=%d"),aQtTestQuery[q],iN);
+            for(int k=0;k<iN && k<5;k++)
+                QtEdgeBarLog(_T("SM-QTEST   -> %s"),(LPCTSTR)m_aPool[aQIdx[k]].sName);
+        }
+    }
+#endif
 }
 
 // 下标集排序：ftLast 降序→名称升序（缺省视图与搜索结果同构，FR-B4/B6）
@@ -709,22 +864,78 @@ int CQtAppCatalog::DefaultView(CArray<int,int>& a_riOut){
     return (int)a_riOut.GetSize();
 }
 
+// 跨源同名去重保留权排序（v1.0.148）：池级 sKey 去重只管「同目标」（自建/开始菜单 .lnk
+// 解链出同一 exe 即并条），管不住「同显示名、不同来源」——开始菜单 .lnk 与 AppsFolder
+// UWP 同名应用（Edge/记事本等双形态）、PIN「设置」与 AppsFolder「设置」、自建/开始菜单
+// 各自指向同名文档/文件夹快捷方式等，搜索列表双份出现。去重身份=显示名规范化小写；
+// 保留权=源优先级（自建>PIN>最近>开始菜单>UWP>CPL>设置词条）→ 同级 ftLast 更新者 →
+// 再同池序靠前者（确定性）。PIN 仅搜索命中路径参与去重，常用区四槽由 PinIndex 直取
+// 池条目渲染，不受本排序影响
+static int QtQueryDedupRank(BYTE a_byKind){
+    switch(a_byKind){
+    case QT_APP_OWN:       return 0;    // 用户自建快捷方式=「搜得到」第一梯队
+    case QT_APP_PIN:       return 1;    // 系统四槽语义（控制面板/设置/注销/关机）
+    case QT_APP_RECENT:    return 2;    // 真实启动过
+    case QT_APP_STARTMENU: return 3;
+    case QT_APP_UWP:       return 4;
+    case QT_APP_CPL:       return 5;
+    default:               return 6;    // QT_APP_SETTINGS：静态深链表殿后
+    }
+}
+
 // 搜索过滤（大小写不敏感子串·名称+关键词；空串不进 Query）2026.11.03
 // 设置词条/UWP 按 sKeys 关键词命中（「删除」→删除临时文件等深链；calculator→计算器 AUMID）
+// v1.0.148 搜索列表跨源同名自动去重（口径见 QtQueryDedupRank 头注）+取证日志
+//（QTL_log.flag 存在才落盘，旗标缺失 QtEdgeBarLog 内部零开销）
 int CQtAppCatalog::Query(const CString& a_sFilter,CArray<int,int>& a_riOut){
     a_riOut.RemoveAll();
     CString sFilter=a_sFilter;
     sFilter.Trim(_T(" \t"));
     if(sFilter.IsEmpty()) return 0;
     sFilter.MakeLower();
+    CArray<int,int> aHit;
     for(int i=0;i<(int)m_aPool.GetSize();i++){
         CString sName=m_aPool[i].sName;
         sName.MakeLower();
         BOOL bHit=(sName.Find(sFilter)>=0);
         if(!bHit && !m_aPool[i].sKeys.IsEmpty() && m_aPool[i].sKeys.Find(sFilter)>=0) bHit=TRUE;
-        if(bHit) a_riOut.Add(i);
+        if(bHit) aHit.Add(i);
     }
+    // 跨源同名去重：aKeys/aKeep 平行数组（命中数 ≤ 池上限 1200，线性查身份足够，免哈希依赖）
+    CArray<int,int> aKeep;
+    CStringArray aKeys;
+    for(int k=0;k<(int)aHit.GetSize();k++){
+        int i=aHit[k];
+        CString sId=m_aPool[i].sName;
+        sId.Trim();
+        sId.MakeLower();
+        int iFound=-1;
+        for(int j=0;j<(int)aKeys.GetSize();j++){
+            if(aKeys[j]==sId){ iFound=j; break; }
+        }
+        if(iFound<0){
+            aKeys.Add(sId);
+            aKeep.Add(i);
+            continue;
+        }
+        int iOld=aKeep[iFound];
+        int iRkNew=QtQueryDedupRank(m_aPool[i].byKind);
+        int iRkOld=QtQueryDedupRank(m_aPool[iOld].byKind);
+        BOOL bTake=FALSE;
+        if(iRkNew!=iRkOld) bTake=(iRkNew<iRkOld);              // 源优先级高者留
+        else{
+            ULONGLONG ullNew=QtFtToUll(m_aPool[i].ftLast);
+            ULONGLONG ullOld=QtFtToUll(m_aPool[iOld].ftLast);
+            if(ullNew!=ullOld) bTake=(ullNew>ullOld);          // 同级近期用过者留
+            else bTake=(i<iOld);                               // 全同保池序靠前（确定性）
+        }
+        if(bTake) aKeep[iFound]=i;
+    }
+    for(int k=0;k<(int)aKeep.GetSize();k++) a_riOut.Add(aKeep[k]);
     SortIndices(a_riOut);
+    QtEdgeBarLog(_T("SM-QRY [%s] hits=%d keep=%d"),(LPCTSTR)sFilter,(int)aHit.GetSize(),(int)a_riOut.GetSize());
+    for(int k=0;k<(int)a_riOut.GetSize() && k<8;k++)
+        QtEdgeBarLog(_T("SM-QRY   -> k=%u [%s]"),m_aPool[a_riOut[k]].byKind,(LPCTSTR)m_aPool[a_riOut[k]].sName);
     return (int)a_riOut.GetSize();
 }
 

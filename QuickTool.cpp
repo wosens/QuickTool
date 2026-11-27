@@ -5,6 +5,7 @@
 #include "stdafx.h"
 #include "QuickTool.h"
 #include "QuickToolDlg.h"
+#include "JumpListReader.h"   // v1.0.150 Jump List module (QT_JUMP_SELF_APPID for explicit AppUserModelID)
 #include <memory>          // std::unique_ptr 管 shell 管理器生命周期（FR-1.2）2026.11.06
 
 #ifdef _DEBUG
@@ -86,6 +87,10 @@ BOOL CQuickToolApp::InitInstance()
 	// 如果一个运行在 Windows XP 上的应用程序清单指定要
 	// 使用 ComCtl32.dll 版本 6 或更高版本来启用可视化方式，
 	//则需要 InitCommonControlsEx()。  否则，将无法创建窗口。
+	// v1.0.150: explicit AppUserModelID must be set before any window is created;
+	// taskbar grouping and SHAddToRecentDocs(Jump List) ownership are keyed by it.
+	::SetCurrentProcessExplicitAppUserModelID(QT_JUMP_SELF_APPID);
+
 	INITCOMMONCONTROLSEX InitCtrls;
 	InitCtrls.dwSize = sizeof(InitCtrls);
 	// 将它设置为包括所有要在应用程序中使用的

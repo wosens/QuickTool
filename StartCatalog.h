@@ -10,6 +10,10 @@
 // 「记事本」可搜可启，解析名直启）与系统设置词条静态表（ms-settings:/CPL 别名深链，中英
 // 关键词命中——输入「删除」出删除临时文件/更改或删除程序等）；ms-settings: 启动经
 // explorer.exe 中继（提权进程直激 ms- URI 被系统静默拦截，2026.10.31 实测先例）。
+// v1.0.147 池并入软件内快捷方式（Icons\ 分组目录+树目录列表 [PathN]）：用户自建快捷方式
+// 是「搜得到」的第一梯队（序号 lnk 以目标 exe 名检索，文件名/描述/口语别名多键可搜）；
+// 开始菜单 .lnk 显示名改用 shell 本地化名（desktop.ini 定名，Accessories\Paint.lnk→
+// 「画图」），目标 exe 名入关键词保英文可搜。
 // 持久化：Config.ini [RecentApps] 节（AppN=时间戳|次数|路径，整节重建回写先例=
 // [WndList]）；QuickPos.ini [StartMenu] 属 CStartMenuWnd（StartMenuWnd.cpp）。
 // 图标：惰性提取缓存（上限 QT_SM_ICON_CACHE_MAX），FreeIcons 全量 DestroyIcon。
@@ -22,6 +26,7 @@ enum QT_APP_KIND {
     QT_APP_PIN      = 3,   // 常用区固定项（sPath 为伪指令/系统入口）
     QT_APP_UWP      = 4,   // 应用（shell:AppsFolder 枚举：UWP+系统应用，sPath=解析名）2026.11.03
     QT_APP_SETTINGS = 5,   // 系统设置词条（ms-settings:/控制面板别名/管理单元，静态表）2026.11.03
+    QT_APP_OWN      = 6,   // 软件内快捷方式（Icons\ 分组目录+树目录列表 [PathN]）v1.0.147
 };
 
 // 一枚池条目
@@ -78,7 +83,8 @@ public:
     void EnsureIndex(BOOL a_bForce=FALSE);          // 60s TTL 缓存；500ms 预算/800 条封顶重建
     int  DefaultView(CArray<int,int>& a_riOut);     // 缺省视图：池内 ftLast!=0 条目按时间倒序（FR-B4/AC-8/AC-9 口径，v3 M2 定案）
     int  Query(const CString& a_sFilter,CArray<int,int>& a_riOut);   // 非空 filter 全池大小写不敏感子串过滤（sName）；
-                                                    // 排序=ftLast 降序→名称升序；空串不进 Query（返回 0）
+                                                    // 排序=ftLast 降序→名称升序；跨源同名去重只留一份
+                                                    //（自建>PIN>最近>开始菜单>UWP>CPL>设置，v1.0.148）；空串不进 Query（返回 0）
     QT_APP_ITEM* Item(int a_iIdx);                  // 池条目（越界 NULL；重建前有效）
     HICON ItemIcon(int a_iIdx,int a_iPx=32);        // 惰性提取（a_iPx>32 用 SHIL_EXTRALARGE 档；缓存上限 200）
     void FreeIcons();                               // 全量销毁缓存图标（菜单关闭调用）
@@ -93,10 +99,11 @@ private:
     int  FindByKey(LPCTSTR a_lpszKey) const;        // 池内按去重键查下标（-1=无）
     void BuildPool();                               // 全量池重建（开始菜单 .lnk 递归+CPL 枚举+Recent 补池+PIN 追加）
     int  AddPoolItem(const QT_APP_ITEM& a_itm);     // 入池（同键去重；返回池下标；池满丢弃返回 -1）
-    void EnumStartLinks(const CString& a_sDir,int a_iDepth,DWORD a_dwDeadline);   // 开始菜单目录 .lnk 递归（深度≤3）
+    void EnumStartLinks(const CString& a_sDir,int a_iDepth,DWORD a_dwDeadline,BOOL a_bOwnNames);  // 目录 .lnk 递归（深度≤3；a_bOwnNames=软件内目录：检索键含 .lnk 文件名/描述/别名）v1.0.147
     void EnumCpl(DWORD a_dwDeadline);               // 控制面板命名空间枚举（::(21EC2020…)）
     void EnumAppsFolder(DWORD a_dwDeadline);        // shell:AppsFolder 枚举（UWP/系统应用→解析名直启）2026.11.03
     void EnumSettings();                            // 系统设置词条静态表入池（ms-settings:/CPL 别名）2026.11.03
+    void EnumOwnLinks(DWORD a_dwDeadline);          // 软件内快捷方式枚举（Icons\ 分组目录+树目录列表→EnumStartLinks 自名模式）v1.0.147
     void SortIndices(CArray<int,int>& a_raIdx) const;   // 下标集排序：ftLast 降序→名称升序
 
     CArray<QT_APP_ITEM,QT_APP_ITEM&> m_aPool;       // 合并去重后的全池

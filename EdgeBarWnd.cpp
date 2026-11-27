@@ -3,8 +3,7 @@
 
 // ==================== 贴边收缩边条窗口 2026.10.21 ====================
 
-#define QT_EDGEBAR_W    6       // 边条宽（更纤细 2026.10.21）
-#define QT_EDGE_HOT     6       // 唤出热区外扩像素
+#define QT_EDGE_HOT     6       // 唤出热区外扩像素（QT_EDGEBAR_W 移入 EdgeBarWnd.h 共享，v1.0.144）2026.11.24
 
 // 跨文件取证日志（实现在 QuickToolDlg.cpp，紧随 QtPunchLog：旗标/文件句柄/时间戳格式
 // 共用，exe 旁 QTL_log.flag 才启用、缺省零开销）2026.11.04
@@ -21,12 +20,17 @@ static DWORD g_dwEdgeSuppressTick=0;              // 边条对抗压制限频基
 BEGIN_MESSAGE_MAP(CEdgeBarWnd, CWnd)
     ON_WM_PAINT()
     ON_WM_MOUSEMOVE()
+    ON_WM_LBUTTONDOWN()                                 // 闪烁图标点击→切对应窗口（WM_APP+312）2026.11.24
+    ON_WM_TIMER()                                       // 闪烁节奏 2026.11.24
 END_MESSAGE_MAP()
 
 CEdgeBarWnd::CEdgeBarWnd(){
     m_iScreenHeight=0;
     m_bLeft=FALSE;
     m_iCoverStreak=0;
+    m_iFlashCount=0;
+    m_bBlinkOn=FALSE;
+    m_bBlinkTimer=FALSE;
 }
 
 CEdgeBarWnd::~CEdgeBarWnd(){
@@ -40,7 +44,7 @@ BOOL CEdgeBarWnd::CreateEdgeBar(CWnd* a_pOwner, int a_iScreenHeight, int a_iBarH
     int iTop=(m_iScreenHeight-iBarH)/2;
     if(iTop<0) iTop=0;
     BOOL bOk=CreateEx(WS_EX_TOPMOST|WS_EX_TOOLWINDOW,_T("STATIC"),_T("QTEdgeBar"),
-        WS_POPUP,GetScreenWidth()-QT_EDGEBAR_W,iTop,QT_EDGEBAR_W,iBarH,
+        WS_POPUP,GetScreenWidth()-BarWidth(),iTop,BarWidth(),iBarH,
         a_pOwner?a_pOwner->GetSafeHwnd():NULL,NULL);
     if(bOk) ShowWindow(SW_SHOWNOACTIVATE);
     return bOk;
@@ -66,14 +70,14 @@ void CEdgeBarWnd::AlignToWindow(CWnd* a_pOwner){
     if(m_bLeft){
         iX=0;                                   // 左缘：边条紧贴左缘，热区向屏幕内
     }else{
-        iX=iScreenWidth-QT_EDGEBAR_W;           // 右缘：紧贴右缘
+        iX=iScreenWidth-BarWidth();             // 右缘：紧贴右缘（宽度随闪烁任务自适应，v1.0.144）
     }
     int iY=rcWin.top;
     if(iY<0) iY=0;
     int iH=rcWin.Height();
     if(iH<10) iH=10;
     if(iY>iScreenHeight-iH) iY=iScreenHeight-iH;    // 纵向夹取统一以条高 iH（原误用宽度常量 QT_EDGEBAR_W 的死夹取已删，FR-4.3）2026.11.06
-    SetWindowPos(NULL,iX,iY,QT_EDGEBAR_W,iH,SWP_NOZORDER|SWP_NOACTIVATE);
+    SetWindowPos(NULL,iX,iY,BarWidth(),iH,SWP_NOZORDER|SWP_NOACTIVATE);
 }
 
 // 前台是否有独占全屏程序 2026.10.22：前台窗口矩形完全覆盖主屏且不是桌面/排除窗口
@@ -164,42 +168,131 @@ void CEdgeBarWnd::HideBar(){
     if(GetSafeHwnd()) ShowWindow(SW_HIDE);
 }
 
-// 鼠标是否进入边条唤出热区（边条矩形外扩 QT_EDGE_HOT）
+// 鼠标是否进入边条唤出热区（v1.0.144 改判：只算 6px 把手本体外扩 QT_EDGE_HOT——
+// 闪烁图标条不计入，悬停/点击图标不触发唤出主窗）
 BOOL CEdgeBarWnd::HitBar(CPoint a_pntScreen) const{
     if(!GetSafeHwnd()) return FALSE;
     CRect rc;
     GetWindowRect(&rc);
+    if(m_bLeft) rc.right=rc.left+QT_EDGEBAR_W;          // 把手本体=贴屏缘一侧的 6px
+    else        rc.left=rc.right-QT_EDGEBAR_W;
     rc.InflateRect(QT_EDGE_HOT,QT_EDGE_HOT);
     return rc.PtInRect(a_pntScreen);
 }
 
+// 喂闪烁任务清单（主对话框每拍 SyncFlashUI 调用）2026.11.24：数量/成员变化才重排窗口
+// （宽度自适应，右缘保右对齐）并重画；零变化零流量。清单变化即启/停闪烁计时器
+void CEdgeBarWnd::SetFlashTasks(const QT_FLASH_TASK* a_pTasks,int a_iCount){
+    if(!GetSafeHwnd()) return;
+    if(a_iCount<0) a_iCount=0;
+    if(a_iCount>QT_FLASH_MAX) a_iCount=QT_FLASH_MAX;
+    BOOL bSame=(a_iCount==m_iFlashCount);
+    if(bSame){
+        for(int i=0;i<a_iCount && bSame;i++) if(m_aFlash[i].hWnd!=a_pTasks[i].hWnd) bSame=FALSE;
+    }
+    m_iFlashCount=a_iCount;
+    for(int i=0;i<a_iCount;i++) m_aFlash[i]=a_pTasks[i];
+    if(!bSame) AlignToWindow(GetOwner());               // 重排：宽度随有无任务伸缩+重画
+    if(m_iFlashCount>0){
+        if(!m_bBlinkTimer){                             // 启闪烁：首帧先亮相位
+            m_bBlinkTimer=TRUE;
+            m_bBlinkOn=TRUE;
+            SetTimer(QT_FLASH_TIMER_ID,QT_FLASH_BLINK_MS,NULL);
+            ::InvalidateRect(m_hWnd,NULL,FALSE);
+        }
+    }else if(m_bBlinkTimer){                            // 清空：停闪烁回 6px 常态（零变化路径不会进来）
+        m_bBlinkTimer=FALSE;
+        m_bBlinkOn=FALSE;
+        KillTimer(QT_FLASH_TIMER_ID);
+        ::InvalidateRect(m_hWnd,NULL,FALSE);
+    }
+}
+
+// 客户点→闪烁任务槽位（-1 未命中）2026.11.24：闪烁条在把手里侧（左缘条=[6,30)，
+// 右缘条=[0,24)），槽从顶部 2px 边距起纵向排列
+int CEdgeBarWnd::HitFlashTask(CPoint a_pntClient) const {
+    if(m_iFlashCount<=0) return -1;
+    CRect rc;
+    if(!::GetClientRect(m_hWnd,&rc)) return -1;         // MFC 版返回 void，取返回值用 Win32 API
+    int iStripL=m_bLeft?QT_EDGEBAR_W:0;
+    if(a_pntClient.x<iStripL || a_pntClient.x>=iStripL+QT_FLASH_CELL_W) return -1;
+    if(a_pntClient.y<2) return -1;
+    int iIdx=(a_pntClient.y-2)/QT_FLASH_CELL_H;
+    if(iIdx<0 || iIdx>=m_iFlashCount) return -1;
+    if(2+(iIdx+1)*QT_FLASH_CELL_H>rc.Height()) return -1;   // 槽位超条高不可点（同绘制截断）
+    return iIdx;
+}
+
 // 边条外观：渐变小把手 + 内缘高亮线 + 三个小点（配色随界面主题 g_eQtTheme）2026.10.21/10.22
+// v1.0.144 2026.11.24：把手里侧另有闪烁任务图标条（有任务时条加宽），把手几何不变；
+// 图标亮相位画/灭相位不画=闪烁，槽超条高截断
 void CEdgeBarWnd::OnPaint()
 {
     CPaintDC dc(this);
     CRect rc;
     GetClientRect(&rc);
     BOOL bDark=(g_eQtTheme==QT_THEME_DARK);
+    CRect rcHandle(rc);                                 // 6px 把手本体（贴屏缘侧）
+    if(m_bLeft) rcHandle.right=rcHandle.left+QT_EDGEBAR_W;
+    else        rcHandle.left=rcHandle.right-QT_EDGEBAR_W;
+    CRect rcFlash(rc);                                  // 闪烁条=把手里侧（超出即空矩形）
+    if(m_bLeft) rcFlash.left=rcHandle.right;
+    else        rcFlash.right=rcHandle.left;
+    if(!rcFlash.IsRectEmpty())
+        dc.FillSolidRect(rcFlash,bDark?RGB(0x14,0x16,0x1e):RGB(0x16,0x1e,0x36));   // 条底比把手深一档
     // 把手渐变（与主窗标题栏同色系，随主题取色）2026.10.22
-    QtGradientH(&dc,rc,
+    QtGradientH(&dc,rcHandle,
         bDark?RGB(0x1f,0x22,0x2e):RGB(0x23,0x2e,0x4a),
         bDark?RGB(0x36,0x3c,0x52):RGB(0x2e,0x51,0x8e));
-    // 高亮线画在朝屏幕内侧的一缘（贴右缘时在左边，贴左缘时在右边）2026.10.22
-    if(m_bLeft) dc.FillSolidRect(rc.right-1,0,1,rc.Height(),bDark?RGB(120,140,190):RGB(90,140,220));
-    else        dc.FillSolidRect(0,0,1,rc.Height(),bDark?RGB(120,140,190):RGB(90,140,220));
-    // 三个小点提示可唤出（宽 6px 时点为 2x2，间距 10）
-    int iCx=rc.Width()/2;
+    // 高亮线画在朝屏幕内侧的一缘=把手与闪烁条分界（贴右缘时在把手左边，贴左缘时在右边）2026.10.22
+    if(m_bLeft) dc.FillSolidRect(rcHandle.right-1,0,1,rc.Height(),bDark?RGB(120,140,190):RGB(90,140,220));
+    else        dc.FillSolidRect(rcHandle.left,0,1,rc.Height(),bDark?RGB(120,140,190):RGB(90,140,220));
+    // 三个小点提示可唤出（居把手本体；宽 6px 时点为 2x2，间距 10）2026.11.24 改锚把手
+    int iCx=rcHandle.left+rcHandle.Width()/2;
     int iCy=rc.Height()/2;
     for(int i=-1;i<=1;i++){
         CRect rcDot(iCx-1,iCy+i*10-1,iCx+1,iCy+i*10+1);
         dc.FillSolidRect(rcDot,bDark?RGB(190,200,220):RGB(220,232,250));
     }
+    // 闪烁任务图标（亮相位画/灭相位不画；条宽 24 居中 16px 图标）2026.11.24
+    if(m_iFlashCount>0 && m_bBlinkOn && !rcFlash.IsRectEmpty()){
+        int iX=rcFlash.left+(rcFlash.Width()-16)/2;
+        for(int i=0;i<m_iFlashCount;i++){
+            if(!m_aFlash[i].hIcon) continue;
+            int iY=2+i*QT_FLASH_CELL_H;
+            if(iY+16>rc.bottom) break;                  // 槽位超条高截断（同命中判定）
+            ::DrawIconEx(dc.GetSafeHdc(),iX,iY,m_aFlash[i].hIcon,16,16,0,NULL,DI_NORMAL);
+        }
+    }
 }
 
 void CEdgeBarWnd::OnMouseMove(UINT nFlags, CPoint point)
 {
+    // 闪烁条上不唤出（点图标切窗专用区；热区判定同口径收窄）2026.11.24
+    if(HitFlashTask(point)>=0) return;
     // 鼠标进入边条：立即直接唤出主窗口（事件驱动，不依赖属主 Timer 轮询）2026.10.21
     CWnd* pOwner=GetOwner();
     if(pOwner) pOwner->SendMessage(WM_APP+301,0,0);   // 同步调用主窗口唤出处理
     CWnd::OnMouseMove(nFlags, point);
+}
+
+// 闪烁图标点击→主窗激活对应窗口（WM_APP+312；不走 301 唤出链，主窗保持收缩）2026.11.24
+void CEdgeBarWnd::OnLButtonDown(UINT nFlags, CPoint point){
+    int iIdx=HitFlashTask(point);
+    if(iIdx>=0){
+        CWnd* pOwner=GetOwner();
+        if(pOwner) pOwner->SendMessage(WM_APP+312,(WPARAM)iIdx,(LPARAM)m_aFlash[iIdx].hWnd);
+        return;
+    }
+    CWnd::OnLButtonDown(nFlags,point);
+}
+
+// 闪烁节奏：亮/灭交替整条重画（条极窄重画零负担）2026.11.24
+void CEdgeBarWnd::OnTimer(UINT_PTR nIDEvent){
+    if(nIDEvent==QT_FLASH_TIMER_ID){
+        m_bBlinkOn=!m_bBlinkOn;
+        ::InvalidateRect(m_hWnd,NULL,FALSE);
+        return;
+    }
+    CWnd::OnTimer(nIDEvent);
 }

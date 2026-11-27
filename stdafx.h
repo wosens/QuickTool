@@ -43,9 +43,14 @@
 #include <list>             // CListString 直接依赖 std::list，显式包含不再靠传递引入（FR-9.2）2026.11.06
 typedef std::list<CString> CListString;   // 基础类型显式 std:: 限定（FR-9.2）2026.11.06
 
+// 贴边唤出保持期=鼠标离开主窗后自动折叠延时（v1.0.155 起设置页可配，Config.ini [General] EdgeShrinkDelay）2026.11.27
+#define QT_EDGE_SHRINK_DEF_MS 500      // 缺省：鼠标离开后 500ms 自动折叠（用户需求：原固定 1500ms 太久）
+#define QT_EDGE_SHRINK_MIN_MS 200      // 下限：不得低于 200ms 轮询拍/TME 重武装限频，防过短自激振荡
+#define QT_EDGE_SHRINK_MAX_MS 10000    // 上限：防误输超大值把折叠等成永不到点
+
 
 const CString DEF_APPLICATION_TITLE =_T("闪现");      // 软件名中文来源；英文模式经 QtAppTitle() 显示"QuickTool" 2026.10.22
-const CString DEF_APPLICATION_VER   =_T("v1.0.142");  // 版本串（详细改版史以 readme.txt 为准，本行不赘述）2026.11.17
+const CString DEF_APPLICATION_VER   =_T("v1.0.155");  // 版本串（详细改版史以 readme.txt 为准，本行不赘述）2026.11.25
 CString QtAppTitle();  // 按当前语言返回软件名：英文"QuickTool"/中文"闪现"（主窗标题/标题栏 tooltip/关于窗共用）2026.10.22
 BOOL QtThreadInMenuMode();  // 本线程是否处于 TrackPopupMenu 菜单模态（可见 #32768 菜单窗在场检测，v1.0.106 换判据防 GUI_INMENUMODE 残留冻死置顶维护）：模态循环期间 WM_TIMER 照常分发，置顶维护入口据此冻结 z 序操作（实现在 QuickToolDlg.cpp）
 BOOL QtDragInProgress();    // v1.0.119 拖放进行期停火判据：跨进程拖放（资源管理器拖文件到树/图标区）期间置顶重申/对抗压制/出拳抢前台/AttachThreadInput 都会打断源进程 DoDragDrop 模态循环致拖放中断（实现在 QuickToolDlg.cpp）
@@ -164,6 +169,7 @@ enum QT_TXT {
     QT_TXT_CAL_WDAY_SAT,       // 月历列头：六
     QT_TXT_WR_OPENLOC,         // 窗口列表右键：打开程序所在位置 2026.11.02
     QT_TXT_WR_COPYPATH,        // 窗口列表右键：复制路径 2026.11.02
+    QT_TXT_WR_AUTOSORT,        // 窗口列表右键：自动排序（按进程名）2026.11.25
     // ---- 开始按钮+开始菜单（v1.0.93）2026.11.02 ----
     QT_TXT_SM_SEARCH_HINT,     // 搜索框占位文案
     QT_TXT_SM_EMPTY,           // 程序区空态文案（搜索无命中/最近为空）
@@ -189,6 +195,21 @@ enum QT_TXT {
     QT_TXT_MSG_ICON_DUP,       // 拖入查重：目标已存在于分组 %s，未重复添加（含 %s 占位）2026.11.17
     QT_TXT_MSG_LOWIL_ASK,      // 启动低完整性（Low）询问：是否提升权限重启 2026.11.17
     QT_TXT_MSG_LOWIL_FAIL,     // 启动低完整性提升失败：告知可能无法写入文件 2026.11.17
+    // ---- Jump List 最近打开（v1.0.150；2026.11.26 v1.0.151 修正块位：枚举须与文本表
+    // 同序——此前插在 SM 块前而表追加在表尾，索引错位 24 槽致取词串位，经「打开」子菜
+    // 单标题暴露（v1.0.150 列表窗文案同源错位一并修复），现统一置于两处末尾 ----
+    QT_TXT_WR_JUMPLIST,        // 窗口列表右键：「打开」子菜单末项：完整列表窗 2026.11.26
+    QT_TXT_JUMP_TITLE,         // 最近打开文件列表窗标题（含 %s 进程名占位）2026.11.26
+    QT_TXT_JUMP_COL_PATH,      // 最近打开文件列表：文件列头 2026.11.26
+    QT_TXT_JUMP_COL_TIME,      // 最近打开文件列表：打开时间列头 2026.11.26
+    QT_TXT_JUMP_COL_SRC,       // 最近打开文件列表：来源列头 2026.11.26
+    QT_TXT_JUMP_SRC_AUTO,      // 最近打开文件列表：自动记录来源标签 2026.11.26
+    QT_TXT_JUMP_EMPTY,         // 最近打开文件列表：空记录提示 2026.11.26
+    QT_TXT_JUMP_TIP,           // 最近打开文件列表：底栏双击操作提示 2026.11.26
+    QT_TXT_WR_OPEN_SUB,        // 窗口列表右键：「打开」子菜单标题（内列该进程最近打开文件）2026.11.26
+    QT_TXT_JUMP_MORE,          // 「打开」子菜单超额首项：更多 ...（>20 条时点击弹全量选择窗）2026.11.26
+    QT_TXT_JUMP_TIP_OPEN,      // 最近打开文件选择窗（更多）：底栏双击打开提示 2026.11.26
+    QT_TXT_SET_SHRINKDELAY,    // 设置窗：鼠标离开主窗后自动折叠延时标签（毫秒）2026.11.27
     QT_TXT_COUNT
 };
 LPCTSTR QtLS(QT_TXT a_eIdx);  // 按当前语言（g_eQtLang）取界面文本，越界兜底中文

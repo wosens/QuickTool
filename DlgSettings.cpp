@@ -1,5 +1,5 @@
 ﻿// DlgSettings.cpp：设置页实现（v1.0.98）2026.11.03
-// 头注释与开机启动决议见 DlgSettings.h。
+// 头注释与开机启动决议见 DlgSettings.h；v1.0.155 增自动折叠延时项 2026.11.27。
 
 #include "stdafx.h"
 #include "DlgSettings.h"
@@ -33,29 +33,44 @@ static BOOL QtAutoStartOn(){
 BEGIN_MESSAGE_MAP(CDlgSettings, CDialogEx)
 END_MESSAGE_MAP()
 
-CDlgSettings::CDlgSettings(CWnd* a_pParent): CDialogEx(IDD,a_pParent){
+CDlgSettings::CDlgSettings(int* a_piShrinkDelay, CWnd* a_pParent): CDialogEx(IDD,a_pParent){
     m_bAutoStart=FALSE;
+    m_piShrinkDelay=a_piShrinkDelay;
+    m_iShrinkDelay=QT_EDGE_SHRINK_DEF_MS;
 }
 
 void CDlgSettings::DoDataExchange(CDataExchange* a_pDX){
     CDialogEx::DoDataExchange(a_pDX);
     DDX_Check(a_pDX,IDC_CHK_AUTOSTART,m_bAutoStart);
+    DDX_Text(a_pDX,IDC_EDIT_SHRINKDELAY,m_iShrinkDelay);   // 折叠延时编辑框（int 绑定）2026.11.27
 }
 
 BOOL CDlgSettings::OnInitDialog(){
     m_bAutoStart=QtAutoStartOn();                 // 基类 OnInitDialog 先做 DDX 装载控件
+    if(m_piShrinkDelay) m_iShrinkDelay=*m_piShrinkDelay;   // 宿主现值回显（无宿主用缺省）2026.11.27
     CDialogEx::OnInitDialog();
     SetWindowText(QtLS(QT_TXT_DLG_SETTINGS));     // 资源模板保持中文，界面词运行时按语言取
     SetDlgItemText(IDC_CHK_AUTOSTART,QtLS(QT_TXT_SET_AUTOSTART));
+    SetDlgItemText(IDC_LBL_SHRINKDELAY,QtLS(QT_TXT_SET_SHRINKDELAY));  // 延时标签双语 2026.11.27
     SetDlgItemText(IDOK,QtLS(QT_TXT_BTN_OK));
     SetDlgItemText(IDCANCEL,QtLS(QT_TXT_BTN_CANCEL));
     return TRUE;
 }
 
 // 确定=执行（用户要求「点击确认执行」）：勾→写 Run 值（引号包裹防带空格路径被拆参数）；
-// 不勾→删 Run 值（本就不在=同视为成功）；任一步失败弹错留窗可重试
+// 不勾→删 Run 值（本就不在=同视为成功）；任一步失败弹错留窗可重试。
+// 折叠延时（v1.0.155）：钳制到 [QT_EDGE_SHRINK_MIN_MS,QT_EDGE_SHRINK_MAX_MS] 后回写宿主
+// （立即生效）并落盘 Config.ini [General] EdgeShrinkDelay；取消不改动 2026.11.27
 void CDlgSettings::OnOK(){
-    if(!UpdateData(TRUE)) return;                 // 读复选框进 m_bAutoStart
+    if(!UpdateData(TRUE)) return;                 // 读复选框/编辑框进绑定成员
+    if(m_iShrinkDelay<QT_EDGE_SHRINK_MIN_MS) m_iShrinkDelay=QT_EDGE_SHRINK_MIN_MS;
+    if(m_iShrinkDelay>QT_EDGE_SHRINK_MAX_MS) m_iShrinkDelay=QT_EDGE_SHRINK_MAX_MS;
+    if(m_piShrinkDelay) *m_piShrinkDelay=m_iShrinkDelay;   // 先回写宿主：后面 Run 值失败留窗重试也不丢延时设置
+    CIniFile iniFile;
+    if(iniFile.Load(GetAppExePath()+_T("Config.ini"))){
+        iniFile.SetVarInt(_T("General"),_T("EdgeShrinkDelay"),m_iShrinkDelay);
+        iniFile.Save();
+    }
     HKEY hKey=NULL;
     BOOL bOk=FALSE;
     if(::RegOpenKeyEx(HKEY_CURRENT_USER,QT_RUN_KEY,0,KEY_SET_VALUE,&hKey)==ERROR_SUCCESS){

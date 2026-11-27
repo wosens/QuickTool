@@ -9,6 +9,7 @@
 #include "CAutoStick.h"
 #include "EdgeBarWnd.h"
 #include "SysAreaWnd.h"
+#include "JumpListReader.h"    // QT_JUMP_ITEM：窗口列表右键「打开」子菜单与列表窗共用采集结果 2026.11.26
 
 
 class CQuickToolDlg;
@@ -148,6 +149,7 @@ public:
     void Init();                                        // 字体/图像列表/单列（Create 成功后调用一次）
     void Refresh();                                     // 重新枚举窗口并同步前台选中态（1s 周期+唤出即刷）
     void HandleShellEvent(UINT a_uCode, HWND a_hWnd);   // Shell 钩子事件（HSHELL_REDRAW/FLASH）：已列窗口图标+标题行级就地刷新（消息驱动免轮询）2026.10.30
+    void SetFlashHwnds(HWND* a_pHwnds,int a_iCount);    // 闪烁任务行高亮同步（hwnd 集零变化零流量；变化即重绘）2026.11.24
     void HideRowTip();                                  // 隐藏行 tooltip 并清行号（贴边收缩收口/按下即撤共用）2026.11.17
     void AdjustColumnWidth();                           // 单列宽=客户区宽（布局时调用）
 protected:
@@ -162,6 +164,10 @@ protected:
     HWND    RowHwnd(int a_iRow) const;                  // 显示行 → 代表 hwnd（组行=组首；越界 NULL）2026.10.30
     int     HitNearestRow(CPoint a_pnt);                // 客户点按 y 吸附可见行（行空白段右键兜底，任务5）2026.10.31
     CString WndExeKey(HWND a_hWnd);                     // hwnd→exe 全路径小写（带会话缓存，失败空）2026.10.30
+    void AutoSortByProcessName();                       // 右键自动排序：按进程名升序重排稳定序并落盘 2026.11.25
+    void ShowJumpListDlg(HWND a_hRep, const CString& a_sExe, const std::vector<QT_JUMP_ITEM>& a_aJump, BOOL a_bOpenMode);  // 右键「最近打开的文件」列表窗（a_bOpenMode=双击打开；FALSE=定位）2026.11.26
+    BOOL JumpCacheValid(const CString& a_sExe);          // Jump List 会话缓存有效性（键=exe，30s）2026.11.26
+    void EnsureJumpCollected(HWND a_hRep, const CString& a_sExe);  // Jump List 采集（缓存未命中才执行）2026.11.26
     // v1.0.135 行悬停 tooltip（自绘 QTIconTip 同款窗，同 Rust v2.0.69）2026.11.13
     HWND    m_hwndTipRow;                               // 自绘 tooltip 窗句柄（NULL 未建）
     int     m_iTipRow;                                  // 当前 tooltip 行（-1 无）2026.11.13
@@ -172,6 +178,7 @@ protected:
     void    ActivateWnd(HWND a_hWnd);                   // 激活/最小化共享路径（自 ActivateRow 抽取，实例菜单复用）2026.10.30
     BOOL    IsWndActivated(HWND a_hWnd) const;          // 已激活判定（属主链+前台飘走兜底，Explorer 语义）2026.10.30
     void    UpdateForeHighlight(HWND a_hFore);          // 前台校准（经组员映射：组内切前台高亮带指组行）2026.10.30
+    BOOL    IsFlashRow(int a_iRow) const;               // 行是否闪烁任务行（代表 hwnd∈闪烁集）2026.11.24
     void    ApplySelection(int a_iRow);                 // 选中态收口（选中=当前任务行、其余清空；仅变化时发 LVM 防通知流量）2026.10.31
     void    ApplyCollapseState();                       // 显示层派生：按 m_mapCollapsed 从窗口粒度序合成/重建显示行 2026.10.30
     void    TrackInstanceMenu(int a_iRow);              // 组行悬停实例菜单（TPM_RETURNCMD→ActivateWnd）2026.10.30
@@ -188,6 +195,7 @@ protected:
     BOOL       m_bImgCreated;                           // 图像列表是否已建
     CMap<HWND,HWND,int,int> m_mapImg;                   // hwnd→图像索引缓存（防每次刷新重复取图标/爆列表）
     CMap<HWND,HWND,CString,LPCTSTR> m_mapExe;           // hwnd→映像名小写缓存（折叠分组键，随死窗清理；空键=未解析不生效，每拍重试）2026.10.31
+    CPtrArray  m_aFlashHwnds;                           // 当前闪烁窗口 hwnd 集（行绘制比对用，dlg SyncFlashUI 喂入）2026.11.24
     CFont      m_ftList;                                // 11pt 列表字体（界面新代码缺省）
     HWND       m_hLastFore;                             // 上次同步时的前台窗口快照（无变化零流量 2026.10.28）
     int        m_iForeIdx;                              // 前台窗口行索引（选择带纯自绘，零 LVM 状态消息）2026.10.28
@@ -213,6 +221,11 @@ protected:
     CString    m_sRecentKey;                            // Recent 缓存键（exe 全路径）2026.10.30
     DWORD      m_dwRecentTick;                          // Recent 缓存时刻（30s）2026.10.30
     CStringArray m_aRecentCache;                        // Recent 缓存结果 2026.10.30
+    HWND       m_hJumpRep;                              // 「打开」子菜单懒填充采集上下文：代表窗口 2026.11.26
+    CString    m_sJumpExe;                              // 同上：exe 全路径（空=本行不采集）2026.11.26
+    CString    m_sJumpKey;                              // Jump List 缓存键（exe 全路径）2026.11.26
+    DWORD      m_dwJumpTick;                            // Jump List 缓存时刻（30s）2026.11.26
+    std::vector<QT_JUMP_ITEM> m_aJumpCache;             // Jump List 缓存结果（读取器输出序=时间倒序）2026.11.26
     CMap<DWORD,DWORD,CString,LPCTSTR> m_mapPidName;     // pid→映像名快照缓存（分组键数据源，1s 失效）2026.10.31
     DWORD      m_dwPidNameTick;                         // 快照构建时刻（>1000ms 重建）2026.10.31
     afx_msg void OnLButtonDown(UINT nFlags, CPoint point);      // 记按下点+捕获（拖拽启动判定）2026.10.28
@@ -223,6 +236,7 @@ protected:
     afx_msg void OnVScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar);  // FR-4 拇指拖动：置挂起标志+显式交回原生 wndproc 2026.10.30
     afx_msg void OnTimer(UINT_PTR nIDEvent);                    // 组行悬停到点弹实例菜单/菜单开期光标监视 2026.10.30
     afx_msg void OnNMRclick(NMHDR* pNMHDR, LRESULT* pResult);   // FR-2 右键菜单（关闭/运行/折叠+Recent 文档段）2026.10.30
+    afx_msg void OnInitMenuPopup(CMenu* pPopupMenu, UINT nIndex, BOOL bSysMenu);  // 「打开」子菜单懒填充（v1.0.152）2026.11.26
     afx_msg int OnMouseActivate(CWnd* pDesktopWnd, UINT nHitTest, UINT message); // 点击不激活本窗（任务栏语义）
     afx_msg BOOL OnEraseBkgnd(CDC* pDC);                // 暗主题底色
     afx_msg void OnNMCustomdraw(NMHDR* pNMHDR, LRESULT* pResult); // 暗主题文字色
@@ -398,6 +412,7 @@ protected:
     HICON m_hIcon;
     CAutoStick      m_asStick;               // 自动贴向屏幕边缘 2024.7.9
     CEdgeBarWnd     m_edgeBar;               // 贴边收缩边条（主窗口隐藏后的唤出把手）2026.10.21
+    CArray<QT_FLASH_TASK,QT_FLASH_TASK&> m_aFlashTasks;  // 贴边闪烁任务集（HSHELL_FLASH 收录，激活/超时自清；最前=最新）2026.11.24
 
 
     CMyTreeCtrl         m_tvwFolder;
@@ -431,6 +446,7 @@ protected:
     BOOL                m_bDesktopShown;    // 处于"显示桌面"态（再点图标按清单还原被压窗口）2026.10.30
     CArray<HWND,HWND>   m_aShownDesktopHwnds; // 显示桌面时被压下的窗口句柄清单 2026.10.30
     DWORD               m_dwEdgeWakeTick;   // 贴边唤出时刻（保持期不收缩/伪离开忽略/保持期解除遮挡的基准）2026.10.27
+    int                 m_iEdgeShrinkDelay; // 唤出保持期=鼠标离开主窗后自动折叠延时 ms（持久化 [General]EdgeShrinkDelay；缺省 500，转设置页可配）2026.11.27
     DWORD               m_dwLastShrinkTick; // 最近一次贴边收缩时刻（防振荡闸：闸期内忽略再唤出）2026.10.28
     int                 m_iLastScreenWidth=0;  // 上拍主屏宽缓存（缩放比/分辨率变化检测；0=未初始化首拍不触发）2026.11.11
     int                 m_iLastScreenHeight=0; // 上拍主屏高缓存（同上）2026.11.11
@@ -475,6 +491,9 @@ public:
     BOOL IsCursorInEdgeKeepZone();      // 光标实测是否在贴边保持区（200ms 轮询与 WM_MOUSELEAVE 共用判据）2026.10.28
     void ResetIconGroupsHidden();       // 收缩态重建图标分组控件（限频≥1s，防高频销毁重建）2026.10.28
     LRESULT OnEdgeBarNotify(WPARAM a_wParam, LPARAM a_lParam);  // 边条唤出通知（同步；参数 a_ 前缀 FR-6.13）2026.10.21
+    LRESULT OnEdgeFlashActivate(WPARAM a_wParam, LPARAM a_lParam);  // 边条闪烁图标点击→激活对应窗口（WM_APP+312；不走唤出链）2026.11.24
+    void AddFlashTask(HWND a_hWnd);                     // Shell 钩子 FLASH→收录闪烁任务（任务栏同规则过滤）2026.11.24
+    void SyncFlashUI();                                 // 闪烁任务→边条图标条+窗口列表行高亮双面同步（每拍喂，内部零流量判同）2026.11.24
     LRESULT OnSelfPunchTest(WPARAM a_wParam, LPARAM a_lParam);  // 前台拳节流自测钩子（参数 a_ 前缀 FR-6.13）：外部 post WM_APP+310（wParam=次数，缺省 5）以「出拳→还原前台」连击 ForceWindowForeground，供 PUNCH/PUNCH-SKIP 日志取证；QTL_selftest.flag 无则零操作 2026.11.03
     LRESULT OnStartupPrivilegeCheck(WPARAM a_wParam, LPARAM a_lParam);  // 启动期低完整性检测→询问提权重启/告知无法写入（WM_APP+311；参数 a_ 前缀 FR-6.13）：自身 IL 低于 MEDIUM 才提示，拒绝/失败持久化 StartupElevateDeclined 2026.11.17
     BOOL ExpandAtEdge(int a_iX,int a_iY,int a_iW,int a_iH); // 贴边唤出展开（FALSE=防振荡闸拦下未唤出）：原子显示+TOPMOST→可见补提→激活组合拳→遮挡校验重试（全屏让位）2026.10.23
