@@ -1,0 +1,26 @@
+﻿<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="380" viewBox="0 0 1400 380">
+<defs>
+  <filter id="blur6"><feGaussianBlur stdDeviation="6"/></filter>
+</defs>
+<rect width="1400" height="380" rx="18" fill="#0d1117"/>
+<rect x="64" y="52" width="360" height="252" rx="14" fill="#161b22" stroke="#21262d"/><text x="84" y="88" font-size="19" font-weight="bold" fill="#79c0ff" font-family="'Microsoft YaHei UI','PingFang SC','Noto Sans CJK SC',sans-serif">① 贴边收缩</text>
+<clipPath id="cp64"><rect x="84" y="106" width="320" height="172" rx="8"/></clipPath><rect x="84" y="106" width="320" height="172" rx="8" fill="#0e1521"/><g clip-path="url(#cp64)"><rect x="84" y="106" width="320" height="60" fill="#152238"/><circle cx="134" cy="146" r="14" fill="#1f6feb" opacity="0.35"/><circle cx="344" cy="132" r="10" fill="#388bfd" opacity="0.28"/></g>
+<rect x="397" y="106" width="7" height="172" fill="#388bfd"/>
+<text x="244" y="336" font-size="17" fill="#99a4b0" font-family="'Microsoft YaHei UI','PingFang SC','Noto Sans CJK SC',sans-serif">贴靠屏幕左 / 右缘，收成 6px 把手</text>
+<path d="M 436 178 h 36" stroke="#388bfd" stroke-width="3" stroke-dasharray="1 7" stroke-linecap="round"/><path d="M 470 168 l 14 10 l -14 10 z" fill="#388bfd"/>
+<rect x="514" y="52" width="360" height="252" rx="14" fill="#161b22" stroke="#21262d"/><text x="534" y="88" font-size="19" font-weight="bold" fill="#79c0ff" font-family="'Microsoft YaHei UI','PingFang SC','Noto Sans CJK SC',sans-serif">② 无闪唤出</text>
+<clipPath id="cp514"><rect x="534" y="106" width="320" height="172" rx="8"/></clipPath><rect x="534" y="106" width="320" height="172" rx="8" fill="#0e1521"/><g clip-path="url(#cp514)"><rect x="534" y="106" width="320" height="60" fill="#152238"/><circle cx="584" cy="146" r="14" fill="#1f6feb" opacity="0.35"/><circle cx="794" cy="132" r="10" fill="#388bfd" opacity="0.28"/></g>
+<rect x="847" y="106" width="7" height="172" fill="#58a6ff"/><rect x="847" y="106" width="7" height="172" fill="#58a6ff" opacity="0.35" filter="url(#blur6)"/>
+<rect x="751" y="128" width="96" height="138" rx="6" fill="#28313e" stroke="#3d4756"/><rect x="759" y="136" width="80" height="18" rx="3" fill="#323d4d"/><circle cx="768" cy="145" r="3" fill="#58a6ff"/><rect x="759" y="160" width="22" height="22" rx="3" fill="#3d4756"/><rect x="759" y="188" width="22" height="22" rx="3" fill="#3d4756"/><rect x="787" y="166" width="36" height="6" rx="3" fill="#3d4756"/><rect x="787" y="178" width="20" height="6" rx="3" fill="#343f4f"/><rect x="787" y="194" width="36" height="6" rx="3" fill="#3d4756"/><rect x="759" y="216" width="80" height="42" rx="4" fill="#1d2530"/><rect x="765" y="224" width="12" height="12" rx="2" fill="#58a6ff"/><rect x="781" y="226" width="34" height="5" rx="2.5" fill="#465264"/><rect x="765" y="242" width="40" height="5" rx="2.5" fill="#465264"/>
+<g transform="translate(596,286)">
+  <path d="M0,0 L0,18 L5,13 L9,22 L13,20 L9,11 L16,11 Z" fill="#e6edf3" stroke="#0d1117" stroke-width="1"/>
+</g>
+<text x="694" y="336" font-size="17" fill="#99a4b0" font-family="'Microsoft YaHei UI','PingFang SC','Noto Sans CJK SC',sans-serif">鼠标靠近即刻闪现，不抢前台焦点</text>
+<path d="M 886 178 h 36" stroke="#388bfd" stroke-width="3" stroke-dasharray="1 7" stroke-linecap="round"/><path d="M 920 168 l 14 10 l -14 10 z" fill="#388bfd"/>
+<rect x="964" y="52" width="360" height="252" rx="14" fill="#161b22" stroke="#21262d"/><text x="984" y="88" font-size="19" font-weight="bold" fill="#79c0ff" font-family="'Microsoft YaHei UI','PingFang SC','Noto Sans CJK SC',sans-serif">③ 闪烁直达</text>
+<clipPath id="cp964"><rect x="984" y="106" width="320" height="172" rx="8"/></clipPath><rect x="984" y="106" width="320" height="172" rx="8" fill="#0e1521"/><g clip-path="url(#cp964)"><rect x="984" y="106" width="320" height="60" fill="#152238"/><circle cx="1034" cy="146" r="14" fill="#1f6feb" opacity="0.35"/><circle cx="1244" cy="132" r="10" fill="#388bfd" opacity="0.28"/></g>
+<rect x="1297" y="106" width="7" height="172" fill="#388bfd"/>
+<rect x="1273" y="176" width="26" height="34" rx="4" fill="#1f2937" stroke="#58a6ff"/><rect x="1278" y="182" width="16" height="16" rx="2" fill="#e5484d"/><rect x="1278" y="202" width="16" height="4" rx="2" fill="#58a6ff"/>
+<text x="1144" y="336" font-size="17" fill="#99a4b0" font-family="'Microsoft YaHei UI','PingFang SC','Noto Sans CJK SC',sans-serif">后台窗口闪烁，把手点亮图标直达</text>
+<text x="700" y="368" text-anchor="middle" font-size="15" fill="#6e7a87" font-family="'Microsoft YaHei UI','PingFang SC','Noto Sans CJK SC',sans-serif">离开自动折叠（延时可配） · 独占全屏自动让位 · 置顶与把手每拍自愈</text>
+</svg>
