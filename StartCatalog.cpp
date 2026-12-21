@@ -7,14 +7,15 @@
 
 // ==================== 常量 ====================
 #define QT_SM_RECENT_MAX        30      // 最近程序容量上限（C-1 决议）
-#define QT_SM_POOL_MAX         1200     // 搜索池条目封顶（v1.0.147 800→1200：池并入软件内快捷方式后本机 677+开始菜单已触 800 顶）
+#define QT_SM_POOL_MAX         2000     // 搜索池条目封顶（v1.0.147 800→1200：池并入软件内快捷方式后本机 677+开始菜单已触 800 顶；v1.0.204 1200→2000：自建源全深度+直启白名单后本机 own≈700，1200 已把系统设置词条整源挤出池（实测 set=0），须上调保六源齐全）
 #define QT_SM_INDEX_TTL_MS   60000      // 池缓存 TTL
 #define QT_SM_INDEX_BUDGET_MS  500      // 单次重建时间预算（.lnk/CPL 阶段共享）
 #define QT_SM_APPS_BUDGET_MS  1000      // AppsFolder 阶段独立预算（.lnk 阶段常吃光共享预算致 0 应用入池）
-#define QT_SM_OWN_BUDGET_MS   500       // 软件内快捷方式阶段独立预算（同上先例；自建快捷方式是搜索第一梯队不可饿死）v1.0.147
+#define QT_SM_OWN_BUDGET_MS   2000      // 软件内快捷方式阶段独立预算（同上先例；自建快捷方式是搜索第一梯队不可饿死）v1.0.147；v1.0.204 500→2000：全深度+直启白名单后条目数倍增，预算须覆盖全量枚举（后台线程内仅影响新鲜度不影响 UI）
 #define QT_SM_ICON_CACHE_MAX   200      // 图标缓存上限
 #define QT_SM_FLUSH_DEBOUNCE_MS 10000   // 主帧落盘防抖
 #define QT_SM_LINK_DEPTH          3     // 开始菜单目录递归深度上限
+#define QT_SM_OWN_LINK_DEPTH     99     // 自建源（Icons 分组+树目录）递归深度上限 v1.0.204：树目录惰性加载无深度限，池须同口径全深度（实际受 MAX_PATH 自然约束，99=防御闸非语义闸）
 #define QT_SM_DESC_MAX          120     // 说明文案截断长度（Tooltip 素材）
 
 // 常用区固定项（0..3 顺序=控制面板/设置/注销/关机；key 即规范化小写 sPath）
@@ -52,6 +53,13 @@ static CString QtNameFromPath(LPCTSTR a_lpszPath){
 static BOOL QtIsAbsPath(LPCTSTR a_lpszPath){
     CString sPath=a_lpszPath;
     return (sPath.GetLength()>=3 && sPath.GetAt(1)==_T(':') && sPath.GetAt(2)==_T('\\'))?TRUE:FALSE;
+}
+
+// UWP/AUMID 启动路径判定（shell:AppsFolder\…：AppsFolder 枚举补前缀后的可执行形，
+// 池内 sPath/sKey 同形；历史记录/加载两道闸放行此形 v1.0.209）
+static BOOL QtIsAumidPath(LPCTSTR a_lpszPath){
+    CString sPath=a_lpszPath;
+    return (sPath.GetLength()>17 && sPath.Left(17).CompareNoCase(_T("shell:AppsFolder\\"))==0)?TRUE:FALSE;
 }
 
 // .lnk 解析（IShellLink+IPersistFile；目标/参数/工作目录/描述一次取全，接口逐级 Release）
@@ -177,6 +185,21 @@ static void QtAppendAliasKeys(LPCTSTR a_lpszTarget,CString& a_rsKeys){
             return;
         }
     }
+}
+
+// 指定池内按去重键查下标（-1=无）：v1.0.193 参数化伴生——BuildPool/AddPoolItem/Recent
+// 补池工作在任意池上（UI 同步=m_aPool，工作线程=ctx->aPool），成员 FindByKey 只读
+// m_aPool 不能复用；纯只读线性查无线程安全问题
+static int QtPoolFindByKey(const CArray<QT_APP_ITEM,QT_APP_ITEM&>& a_raPool,LPCTSTR a_lpszKey){
+    for(int i=0;i<(int)a_raPool.GetSize();i++){
+        if(a_raPool[i].sKey.CompareNoCase(a_lpszKey)==0) return i;
+    }
+    return -1;
+}
+
+// 取消旗标判定（v1.0.193）：a_plCancel=NULL（UI 同步路径）恒 FALSE；工作线程路径逐条查
+static BOOL QtPoolCancelled(volatile LONG* a_plCancel){
+    return (a_plCancel && *a_plCancel!=0)?TRUE:FALSE;
 }
 
 // ==================== 系统设置词条表（v1.0.98，对齐 Windows 搜索）2026.11.03 ====================
@@ -315,6 +338,7 @@ CQtAppCatalog::CQtAppCatalog(){
     m_bRecentLoaded=FALSE;
     m_bIndexOk=FALSE;
     m_dwIndexTick=0;
+    m_bRefreshPending=FALSE;                        // v1.0.188 stale-while-revalidate 挂起标记
     m_bDirty=FALSE;
     m_dwLastFlush=::GetTickCount();
     m_iIconCached=0;
@@ -345,7 +369,11 @@ void CQtAppCatalog::LoadRecent(){
         rec.ftLast.dwHighDateTime=(DWORD)(ullTime>>32);
         rec.iCount=(int)_ttol(sVal.Mid(iBar1+1,iBar2-iBar1-1));
         rec.sPath=sVal.Mid(iBar2+1);
-        if(!QtIsAbsPath(rec.sPath) || rec.sPath.Right(4).CompareNoCase(_T(".exe"))!=0) continue;
+        // 历史加载闸：绝对路径 .exe 或 shell:AppsFolder\ AUMID（UWP 历史条目 v1.0.209；
+        // 其余（文档/脚本/相对路径）丢弃，与 RecordLaunch 入口同口径）
+        if(!QtIsAbsPath(rec.sPath) || rec.sPath.Right(4).CompareNoCase(_T(".exe"))!=0){
+            if(!QtIsAumidPath(rec.sPath)) continue;
+        }
         rec.sKey=rec.sPath;
         rec.sKey.MakeLower();
         m_aRecent.Add(rec);
@@ -397,12 +425,17 @@ void CQtAppCatalog::FlushIfDirty(){
     SaveRecent();
 }
 
-// 启动埋点（三条链路调用：LaunchExeAndWatch/树双击/本菜单 Activate）
+// 启动埋点（调用方：LaunchExeAndWatch/树双击/本菜单 Activate/最近打开启动器型条目）
+// v1.0.209：shell:AppsFolder\ AUMID（UWP，如计算器）放行入历史——仅绝对路径 .exe 过滤会
+// 拒掉全部 UWP 启动（用户实报：快速窗口开计算器不进历史，画笔 .exe 正常）
 void CQtAppCatalog::RecordLaunch(LPCTSTR a_lpszExePath){
     if(!a_lpszExePath || !*a_lpszExePath) return;
     CString sPath=a_lpszExePath;
-    if(!QtIsAbsPath(sPath)) return;                                   // 非绝对路径忽略
-    if(sPath.Right(4).CompareNoCase(_T(".exe"))!=0) return;           // 非 .exe 忽略（文件夹/.scf/脚本天然不记）
+    BOOL bAumid=QtIsAumidPath(sPath);                          // UWP/AUMID 历史条目（v1.0.209）
+    if(!bAumid){
+        if(!QtIsAbsPath(sPath)) return;                                   // 非绝对路径忽略
+        if(sPath.Right(4).CompareNoCase(_T(".exe"))!=0) return;           // 非 .exe 忽略（文件夹/.scf/脚本天然不记）
+    }
     EnsureRecentLoaded();
     CString sKey=sPath;
     sKey.MakeLower();
@@ -440,7 +473,22 @@ void CQtAppCatalog::SyncRecentToPool(){
         if(iPool>=0){
             m_aPool[iPool].ftLast=m_aRecent[i].ftLast;
             m_aPool[iPool].iLaunchCnt=m_aRecent[i].iCount;
+            continue;
         }
+        // v1.0.188：池中无该键的最近程序补池项（=BuildPool ⑦ 同款）——stale-while-
+        // revalidate 期池不再随打开动作重建，新启动程序经此即时进池，DefaultView/
+        // 搜索不失新条目（BuildPool 末尾同步调用时同键已在池，本分支天然跳过幂等）
+        if((int)m_aPool.GetSize()>=QT_SM_POOL_MAX) break;
+        if(::GetFileAttributes(m_aRecent[i].sPath)==INVALID_FILE_ATTRIBUTES) continue;   // 盘上已失效不补
+        QT_APP_ITEM itm;
+        itm.byKind=QT_APP_RECENT;
+        itm.sPath=m_aRecent[i].sPath;
+        itm.sKey=m_aRecent[i].sKey;
+        itm.sName=QtNameFromPath(m_aRecent[i].sPath);
+        itm.sKeys=itm.sName;
+        itm.sKeys.MakeLower();
+        QtAppendAliasKeys(m_aRecent[i].sPath,itm.sKeys);
+        AddPoolItem(m_aPool,itm);                        // v1.0.193 池参数化（UI 线程=成员池）
     }
 }
 
@@ -500,23 +548,27 @@ int CQtAppCatalog::FindByKey(LPCTSTR a_lpszKey) const {
     return -1;
 }
 
-// 入池（同键去重返回既有下标；池满丢弃）
-int CQtAppCatalog::AddPoolItem(const QT_APP_ITEM& a_itm){
-    int iExist=FindByKey(a_itm.sKey);
+// 入池（同键去重返回既有下标；池满丢弃）；v1.0.193 池参数化（工作线程写 ctx->aPool）
+int CQtAppCatalog::AddPoolItem(CArray<QT_APP_ITEM,QT_APP_ITEM&>& a_raPool,const QT_APP_ITEM& a_itm){
+    int iExist=QtPoolFindByKey(a_raPool,a_itm.sKey);
     if(iExist>=0) return iExist;
-    if((int)m_aPool.GetSize()>=QT_SM_POOL_MAX) return -1;
+    if((int)a_raPool.GetSize()>=QT_SM_POOL_MAX) return -1;
     QT_APP_ITEM itmCopy=a_itm;      // CArray Add 参数为非常量引用（AFX 模板口径）
-    m_aPool.Add(itmCopy);
-    return (int)m_aPool.GetSize()-1;
+    a_raPool.Add(itmCopy);
+    return (int)a_raPool.GetSize()-1;
 }
 
-// 目录 .lnk 递归枚举（FindFirstFile 全路径 FindClose 还原；深度/预算双闸）。
+// 目录 .lnk 递归枚举（FindFirstFile 全路径 FindClose 还原；深度/预算双闸；深度上限参数化
+// v1.0.204：开始菜单源传 QT_SM_LINK_DEPTH=3 维持现状，自建源传 QT_SM_OWN_LINK_DEPTH=99
+// 与树目录惰性加载同口径全深度——树内深层 .lnk 此前被 3 层闸漏收）。
 // a_bOwnNames=FALSE（开始菜单）：显示名取 shell 本地化名（Paint.lnk→「画图」），目标 exe 名
-// 入关键词保英文可搜（mspaint），命中口语别名表追加（「画笔」）；=TRUE（软件内 Icons 分组/
-// 树目录）：.lnk 文件名即用户认知名（序号名 001 无语义改用目标 exe 名），文件名+目标名+
-// shell 本地化名+描述全量入关键词 2026.11.24
-void CQtAppCatalog::EnumStartLinks(const CString& a_sDir,int a_iDepth,DWORD a_dwDeadline,BOOL a_bOwnNames){
-    if(a_iDepth>QT_SM_LINK_DEPTH || ::GetTickCount()>a_dwDeadline) return;
+// 入关键词保英文可搜（mspaint），命中口语别名表追加（「画笔」），仅收 .lnk；=TRUE（软件内
+// Icons 分组/树目录）：.lnk 文件名即用户认知名（序号名 001 无语义改用目标 exe 名），文件名+
+// 目标名+shell 本地化名+描述全量入关键词 2026.11.24；v1.0.204 追加白名单直启条目——树/分组
+// 里展示且可双击启动的非 .lnk（.exe/.bat/.cmd/.scf/.url）入池可搜（sPath=原文件直启，不解
+// 链），文档/库类（.txt/.log/.dll 等）不入池防搜索结果污染
+void CQtAppCatalog::EnumStartLinks(const CString& a_sDir,int a_iDepth,DWORD a_dwDeadline,BOOL a_bOwnNames,CArray<QT_APP_ITEM,QT_APP_ITEM&>& a_raPool,volatile LONG* a_plCancel,int a_iMaxDepth){
+    if(a_iDepth>a_iMaxDepth || ::GetTickCount()>a_dwDeadline || QtPoolCancelled(a_plCancel)) return;
     CString sFind=a_sDir;
     if(sFind.Right(1)!=_T("\\")) sFind+=_T("\\");
     sFind+=_T("*");
@@ -525,17 +577,38 @@ void CQtAppCatalog::EnumStartLinks(const CString& a_sDir,int a_iDepth,DWORD a_dw
     HANDLE hFind=::FindFirstFile(sFind,&fd);
     if(hFind==INVALID_HANDLE_VALUE) return;
     do{
+        if(QtPoolCancelled(a_plCancel)) break;          // v1.0.193 逐条取消闸（预算闸同理逐条查，杀软慢盘下单条秒级不再累积）
         if(_tcscmp(fd.cFileName,_T("."))==0 || _tcscmp(fd.cFileName,_T(".."))==0) continue;
         CString sItem=a_sDir;
         if(sItem.Right(1)!=_T("\\")) sItem+=_T("\\");
         sItem+=fd.cFileName;
         if(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY){
-            EnumStartLinks(sItem,a_iDepth+1,a_dwDeadline,a_bOwnNames);
+            EnumStartLinks(sItem,a_iDepth+1,a_dwDeadline,a_bOwnNames,a_raPool,a_plCancel,a_iMaxDepth);
             continue;
         }
         if(fd.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN|FILE_ATTRIBUTE_SYSTEM)) continue;
         CString sName=fd.cFileName;
-        if(sName.GetLength()<5 || sName.Right(4).CompareNoCase(_T(".lnk"))!=0) continue;
+        BOOL bLnk=(sName.GetLength()>=5 && sName.Right(4).CompareNoCase(_T(".lnk"))==0);
+        if(!bLnk && a_bOwnNames){
+            // 自建源白名单直启条目（v1.0.204）：树/分组里展示且可双击启动的非 .lnk 直接入池，
+            // 不解链以原文件为启动对象；白名单外（文档/库）跳过不入池
+            static LPCTSTR const aOwnExt[]={_T(".exe"),_T(".bat"),_T(".cmd"),_T(".scf"),_T(".url")};
+            BOOL bLaunchable=FALSE;
+            for(int i=0;i<(int)(sizeof(aOwnExt)/sizeof(aOwnExt[0])) && !bLaunchable;i++)
+                bLaunchable=(sName.GetLength()>=4 && sName.Right(4).CompareNoCase(aOwnExt[i])==0);
+            if(!bLaunchable) continue;
+            QT_APP_ITEM itm;
+            itm.byKind=QT_APP_OWN;
+            itm.sPath=sItem;                              // 原文件直启（ShellExecute 保留全语义）
+            itm.sName=sName.Left(sName.GetLength()-4);    // 显示名=去扩展名文件名
+            itm.sKeys=itm.sName;
+            itm.sKeys.MakeLower();
+            itm.sKey=sItem;
+            itm.sKey.MakeLower();
+            AddPoolItem(a_raPool,itm);
+            continue;
+        }
+        if(!bLnk) continue;
         // 解链：目标为绝对 .exe 则以目标为键/启动对象（保留参数与工作目录）；否则以 .lnk 本身为键
         CString sTarget,sArgs,sWorkDir,sDesc;
         QtResolveShortcut(sItem,sTarget,sArgs,sWorkDir,sDesc);
@@ -578,14 +651,37 @@ void CQtAppCatalog::EnumStartLinks(const CString& a_sDir,int a_iDepth,DWORD a_dw
             itm.sKey=sItem;
             itm.sKey.MakeLower();
         }
-        AddPoolItem(itm);
+        // 自建源同键合并（v1.0.205）：同目标 exe 的多个 .lnk 常分散在 Icons 分组（序号名 009）
+        // 与树目录（语义文件名「文件客户端」）——Icons 先枚举先入池，序号名条目显示名取目标
+        // exe 名，树目录语义名条目同键去重被整体丢弃，用户按语义名搜索落空（用户实报：搜
+        // 「文件客户端」不得，池内被 Icons\网络\009.lnk 的 FileClientTest 顶名）。合并=
+        // 检索键并集（后到条目文件名+关键词并入既有条目）+非序号语义文件名优先为显示名
+        // （后到强名覆盖，先到名已在本条 sKeys 可搜）；开始菜单源保持 AddPoolItem 原去重
+        // 语义不变
+        if(a_bOwnNames){
+            int iExist=QtPoolFindByKey(a_raPool,itm.sKey);
+            if(iExist>=0){
+                QT_APP_ITEM& rOld=a_raPool[iExist];
+                CString sAdd=sLnkName;
+                if(!itm.sKeys.IsEmpty()) sAdd+=_T(" ")+itm.sKeys;
+                sAdd.Trim();
+                if(!sAdd.IsEmpty()){
+                    if(!rOld.sKeys.IsEmpty()) rOld.sKeys+=_T(" ");
+                    rOld.sKeys+=sAdd;
+                }
+                if(!QtIsSeqName(sLnkName) && rOld.sName.Compare(sLnkName)!=0)
+                    rOld.sName=sLnkName;      // 非序号语义文件名优先为显示名
+                continue;
+            }
+        }
+        AddPoolItem(a_raPool,itm);
     }while(::FindNextFile(hFind,&fd));
     ::FindClose(hFind);
 }
 
 // 控制面板命名空间枚举：::{21EC2020-…} BindToObject→EnumObjects 全项
 //（含「设备和打印机」「管理工具」等；C-3 决议=CPL 项，点击打开原生控制面板页）
-void CQtAppCatalog::EnumCpl(DWORD a_dwDeadline){
+void CQtAppCatalog::EnumCpl(DWORD a_dwDeadline,CArray<QT_APP_ITEM,QT_APP_ITEM&>& a_raPool,volatile LONG* a_plCancel){
     IShellFolder* pDesk=NULL;
     if(FAILED(::SHGetDesktopFolder(&pDesk)) || !pDesk) return;
     LPITEMIDLIST pidlCpl=NULL;
@@ -598,7 +694,7 @@ void CQtAppCatalog::EnumCpl(DWORD a_dwDeadline){
             if(SUCCEEDED(pCpl->EnumObjects(NULL,SHCONTF_NONFOLDERS|SHCONTF_FOLDERS,&pEnum)) && pEnum){
                 LPITEMIDLIST pidlItem=NULL;
                 ULONG uFetched=0;
-                while(pEnum->Next(1,&pidlItem,&uFetched)==S_OK && uFetched==1 && ::GetTickCount()<=a_dwDeadline){
+                while(pEnum->Next(1,&pidlItem,&uFetched)==S_OK && uFetched==1 && ::GetTickCount()<=a_dwDeadline && !QtPoolCancelled(a_plCancel)){
                     STRRET srName={0},srParse={0};
                     CString sName,sParse;
                     if(SUCCEEDED(pCpl->GetDisplayNameOf(pidlItem,SHGDN_NORMAL,&srName)) && QtStrRetToStr(srName,pidlItem,sName)
@@ -622,7 +718,7 @@ void CQtAppCatalog::EnumCpl(DWORD a_dwDeadline){
                             }
                             pQi->Release();
                         }
-                        AddPoolItem(itm);
+                        AddPoolItem(a_raPool,itm);
                     }
                     ::CoTaskMemFree(pidlItem);     // 枚举子 pidl 逐个释放
                     pidlItem=NULL;
@@ -639,8 +735,11 @@ void CQtAppCatalog::EnumCpl(DWORD a_dwDeadline){
 // 全量池重建（顺序：PIN → 软件内快捷方式 → 开始菜单 → CPL → UWP → 设置词条 → Recent 补池；
 // PIN 提到最前：常用区激活依赖池内固定项在场，绝不可被池满截断 2026.11.03；软件内次之：
 // 用户自建快捷方式是「搜得到」的第一梯队，同目标与开始菜单去重时自建条目（含 .lnk 文件名/
-// 描述/别名多键）优先入池 2026.11.24）
-void CQtAppCatalog::BuildPool(){
+// 描述/别名多键）优先入池 2026.11.24）。v1.0.193 全参数化：a_raPool=目标池（UI 同步=m_aPool/
+// 工作线程=ctx->aPool）；a_raRecent=最近记录（工作线程用快照）；a_plCancel=NULL=UI 同步路径
+// 无取消闸，工作线程传 &ctx->lCancel 循环逐条查；a_bLangEn=语言快照（设置词条取词，
+// 工作线程读运行期全局 g_eQtLang 有竞态，改用启动时快照）
+void CQtAppCatalog::BuildPool(CArray<QT_APP_ITEM,QT_APP_ITEM&>& a_raPool,CArray<QT_RECENT_REC,QT_RECENT_REC&>& a_raRecent,volatile LONG* a_plCancel,BOOL a_bLangEn){
     // ① 4 条 PIN 固定项（常用区；渲染层直接 QtLS 现取保语言即时，池内这份供搜索命中/激活）
     static const QT_TXT aPinTxt[4]={QT_TXT_SM_CONTROL_PANEL,QT_TXT_SM_SETTINGS,QT_TXT_SM_LOGOFF,QT_TXT_SM_SHUTDOWN};
     for(int iPin=0;iPin<4;iPin++){
@@ -648,39 +747,40 @@ void CQtAppCatalog::BuildPool(){
         itm.byKind=QT_APP_PIN;
         itm.sPath=g_aQtSmPin[iPin];
         itm.sKey=g_aQtSmPin[iPin];
-        itm.sName=QtLS(aPinTxt[iPin]);
-        AddPoolItem(itm);
+        itm.sName=QtLS(aPinTxt[iPin]);      // QtLS 只读全局词表/语言枚举（DWORD 对齐读无撕裂；构建期切语言仅词条语言微差，下轮重建自愈）
+        AddPoolItem(a_raPool,itm);
     }
     // ② 软件内快捷方式（Icons\ 分组目录+树目录列表；独立预算）
-    EnumOwnLinks(::GetTickCount()+QT_SM_OWN_BUDGET_MS);
+    EnumOwnLinks(::GetTickCount()+QT_SM_OWN_BUDGET_MS,a_raPool,a_plCancel);
     // ③ 开始菜单 .lnk 递归 + ④ 控制面板命名空间（各自独立预算：软件内阶段常吃光共享截止——
     // AppsFolder 同款教训，实测 242 条自建枚举先行后 sm/cpl 阶段 0 条入池 2026.11.25）
     for(int iDir=0;iDir<2;iDir++){
         TCHAR szDir[MAX_PATH]={0};
         if(FAILED(::SHGetFolderPath(NULL,(iDir==0)?CSIDL_PROGRAMS:CSIDL_COMMON_PROGRAMS,NULL,0,szDir))) continue;
-        EnumStartLinks(CString(szDir),1,::GetTickCount()+QT_SM_INDEX_BUDGET_MS,FALSE);
+        EnumStartLinks(CString(szDir),1,::GetTickCount()+QT_SM_INDEX_BUDGET_MS,FALSE,a_raPool,a_plCancel,QT_SM_LINK_DEPTH);
     }
-    EnumCpl(::GetTickCount()+QT_SM_INDEX_BUDGET_MS);
+    EnumCpl(::GetTickCount()+QT_SM_INDEX_BUDGET_MS,a_raPool,a_plCancel);
     // ⑤ 应用（shell:AppsFolder：UWP+系统应用，「计算器」「记事本」等可搜可启）2026.11.03
     // 独立预算：共享 dwDeadline 常被 .lnk 递归吃光，AppsFolder 首轮 Next 即出队→0 应用入池（实测 记事本/计算器 搜不到）
-    EnumAppsFolder(::GetTickCount()+QT_SM_APPS_BUDGET_MS);
+    EnumAppsFolder(::GetTickCount()+QT_SM_APPS_BUDGET_MS,a_raPool,a_plCancel);
     // ⑥ 系统设置词条静态表（「删除」类深链，对齐 Windows 搜索）2026.11.03
-    EnumSettings();
+    EnumSettings(a_raPool,a_bLangEn,a_plCancel);
     // ⑦ Recent 中不在前六者的 exe 补池（盘上已失效不补）；exe 名入关键词+口语别名
     //（Recent 补池无 .lnk 上下文，搜「画笔」须由别名表命中 mspaint）v1.0.147
-    for(int i=0;i<(int)m_aRecent.GetSize();i++){
-        if((int)m_aPool.GetSize()>=QT_SM_POOL_MAX) break;
-        if(FindByKey(m_aRecent[i].sKey)>=0) continue;
-        if(::GetFileAttributes(m_aRecent[i].sPath)==INVALID_FILE_ATTRIBUTES) continue;
+    for(int i=0;i<(int)a_raRecent.GetSize();i++){
+        if(QtPoolCancelled(a_plCancel)) break;          // v1.0.193 逐条取消闸
+        if((int)a_raPool.GetSize()>=QT_SM_POOL_MAX) break;
+        if(QtPoolFindByKey(a_raPool,a_raRecent[i].sKey)>=0) continue;
+        if(::GetFileAttributes(a_raRecent[i].sPath)==INVALID_FILE_ATTRIBUTES) continue;
         QT_APP_ITEM itm;
         itm.byKind=QT_APP_RECENT;
-        itm.sPath=m_aRecent[i].sPath;
-        itm.sKey=m_aRecent[i].sKey;
-        itm.sName=QtNameFromPath(m_aRecent[i].sPath);
+        itm.sPath=a_raRecent[i].sPath;
+        itm.sKey=a_raRecent[i].sKey;
+        itm.sName=QtNameFromPath(a_raRecent[i].sPath);
         itm.sKeys=itm.sName;
         itm.sKeys.MakeLower();
-        QtAppendAliasKeys(m_aRecent[i].sPath,itm.sKeys);
-        AddPoolItem(itm);
+        QtAppendAliasKeys(a_raRecent[i].sPath,itm.sKeys);
+        AddPoolItem(a_raPool,itm);
     }
 }
 
@@ -688,7 +788,7 @@ void CQtAppCatalog::BuildPool(){
 //（UWP=AUMID「包!入口」；经 "shell:AppsFolder\\<解析名>" ShellExecute 直启，本机/提权通吃）。
 // 控制面板项（解析名含 ::{21EC2020 已由 EnumCpl 独立枚举）跳过防重复。sKeys=解析名小写，
 // 附带英文可搜性（如输入 calculator 命中 windowscalculator 的 AUMID）。2026.11.03
-void CQtAppCatalog::EnumAppsFolder(DWORD a_dwDeadline){
+void CQtAppCatalog::EnumAppsFolder(DWORD a_dwDeadline,CArray<QT_APP_ITEM,QT_APP_ITEM&>& a_raPool,volatile LONG* a_plCancel){
     IShellFolder* pDesk=NULL;
     if(FAILED(::SHGetDesktopFolder(&pDesk)) || !pDesk) return;
     LPITEMIDLIST pidlApps=NULL;
@@ -709,7 +809,7 @@ void CQtAppCatalog::EnumAppsFolder(DWORD a_dwDeadline){
                 LPITEMIDLIST pidlItem=NULL;
                 ULONG uFetched=0;
                 while(pEnum->Next(1,&pidlItem,&uFetched)==S_OK && uFetched==1
-                    && ::GetTickCount()<=a_dwDeadline && (int)m_aPool.GetSize()<QT_SM_POOL_MAX){
+                    && ::GetTickCount()<=a_dwDeadline && (int)a_raPool.GetSize()<QT_SM_POOL_MAX && !QtPoolCancelled(a_plCancel)){
                     STRRET srName={0},srParse={0};
                     CString sName,sParse;
                     if(SUCCEEDED(pApps->GetDisplayNameOf(pidlItem,SHGDN_NORMAL,&srName)) && QtStrRetToStr(srName,pidlItem,sName)
@@ -730,7 +830,7 @@ void CQtAppCatalog::EnumAppsFolder(DWORD a_dwDeadline){
                             itm.sKey.MakeLower();
                             itm.sKeys=sParse;               // 解析名入关键词（英文 AUMID 可搜）
                             itm.sKeys.MakeLower();
-                            AddPoolItem(itm);
+                            AddPoolItem(a_raPool,itm);
                         }
                     }
                     ::CoTaskMemFree(pidlItem);     // 枚举子 pidl 逐个释放
@@ -746,18 +846,20 @@ void CQtAppCatalog::EnumAppsFolder(DWORD a_dwDeadline){
 }
 
 // 系统设置词条静态表入池（byKind=QT_APP_SETTINGS；key=sPath 小写）2026.11.03
-void CQtAppCatalog::EnumSettings(){
+// v1.0.193 池/语言参数化：语言用启动时快照（工作线程读运行期全局有竞态）；逐条取消闸
+void CQtAppCatalog::EnumSettings(CArray<QT_APP_ITEM,QT_APP_ITEM&>& a_raPool,BOOL a_bLangEn,volatile LONG* a_plCancel){
     for(int i=0;i<(int)(sizeof(g_aQtSettings)/sizeof(g_aQtSettings[0]));i++){
-        if((int)m_aPool.GetSize()>=QT_SM_POOL_MAX) return;
+        if(QtPoolCancelled(a_plCancel)) return;
+        if((int)a_raPool.GetSize()>=QT_SM_POOL_MAX) return;
         QT_APP_ITEM itm;
         itm.byKind=QT_APP_SETTINGS;
-        itm.sName=(g_eQtLang==QT_LANG_EN)?g_aQtSettings[i].lpszEn:g_aQtSettings[i].lpszZh;
+        itm.sName=a_bLangEn?g_aQtSettings[i].lpszEn:g_aQtSettings[i].lpszZh;
         itm.sPath=g_aQtSettings[i].lpszPath;
         itm.sKey=g_aQtSettings[i].lpszPath;
         itm.sKey.MakeLower();
         itm.sKeys=g_aQtSettings[i].lpszKeys;
         itm.sKeys.MakeLower();
-        AddPoolItem(itm);
+        AddPoolItem(a_raPool,itm);
     }
 }
 
@@ -765,48 +867,63 @@ void CQtAppCatalog::EnumSettings(){
 // （~ 前缀=备份/恢复目录非展示组跳过；组内 .lnk 文件名序号无语义，检索走目标 exe 名/描述）；
 // ②树目录列表=Config.ini 节 [PathN] 键 Path（与主窗 LoadConfig/SaveConfig 同键同式，读不到
 // 时兜底 Shortcut\ 与主窗缺省一致）。独立预算：开始菜单/CPL 阶段常吃光共享预算（AppsFolder
-// 先例），自建快捷方式是「搜得到」的第一梯队不可饿死
-void CQtAppCatalog::EnumOwnLinks(DWORD a_dwDeadline){
-    // ① 图标区分组目录（EnumStartLinks 内部再递归 ≤3 层兼容嵌套）
+// 先例），自建快捷方式是「搜得到」的第一梯队不可饿死。v1.0.204：递归全深度（与树目录惰性
+// 加载同口径，树内深层 .lnk 不再漏收）+非 .lnk 白名单直启条目+树根取消 64 上限（与主窗
+// LoadConfig 无上限同口径，原 64 截断注释系误记）
+void CQtAppCatalog::EnumOwnLinks(DWORD a_dwDeadline,CArray<QT_APP_ITEM,QT_APP_ITEM&>& a_raPool,volatile LONG* a_plCancel){
+    // ① 图标区分组目录（EnumStartLinks 递归全深度 QT_SM_OWN_LINK_DEPTH 兼容嵌套 v1.0.204）
     CString sIconsRoot=GetAppExePath()+_T("Icons\\");
     WIN32_FIND_DATA fd;
     ZeroMemory(&fd,sizeof(fd));
     HANDLE hFind=::FindFirstFile(sIconsRoot+_T("*"),&fd);
     if(hFind!=INVALID_HANDLE_VALUE){
         do{
+            if(QtPoolCancelled(a_plCancel)) break;      // v1.0.193 逐条取消闸
             if(_tcscmp(fd.cFileName,_T("."))==0 || _tcscmp(fd.cFileName,_T(".."))==0) continue;
             if(!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
             if(fd.cFileName[0]==_T('~')) continue;      // ~backup/~recover-*：备份恢复目录不入池
-            EnumStartLinks(sIconsRoot+fd.cFileName,1,a_dwDeadline,TRUE);
+            EnumStartLinks(sIconsRoot+fd.cFileName,1,a_dwDeadline,TRUE,a_raPool,a_plCancel,QT_SM_OWN_LINK_DEPTH);
         }while(::FindNextFile(hFind,&fd));
         ::FindClose(hFind);
     }
-    // ② 树目录列表（[PathN] Path=…；上限 64 与主窗防御口径一致）
+    // ② 树目录列表（[PathN] Path=…；v1.0.204 取消 64 上限，与主窗 LoadConfig 无上限同口径）
     CStringArray aDirs;
     CIniFile iniFile;
     if(iniFile.Load(GetAppExePath()+_T("Config.ini"))){
         int iCount=iniFile.GetInt(_T("General"),_T("PathCount"),0);
-        for(int i=0;i<iCount && i<64;i++){
+        for(int i=0;i<iCount;i++){
             CString sPath=iniFile.GetStr(Format(_T("Path%d"),i+1),_T("Path"),_T(""));
             if(!sPath.IsEmpty()) aDirs.Add(sPath);
         }
     }
     if((int)aDirs.GetSize()<=0) aDirs.Add(GetAppExePath()+_T("Shortcut\\"));
     for(int i=0;i<(int)aDirs.GetSize();i++){
-        if(::GetTickCount()>a_dwDeadline) break;
-        EnumStartLinks(aDirs[i],1,a_dwDeadline,TRUE);
+        if(::GetTickCount()>a_dwDeadline || QtPoolCancelled(a_plCancel)) break;   // v1.0.193 加取消闸
+        EnumStartLinks(aDirs[i],1,a_dwDeadline,TRUE,a_raPool,a_plCancel,QT_SM_OWN_LINK_DEPTH);
     }
 }
 
 void CQtAppCatalog::EnsureIndex(BOOL a_bForce){
-    if(!a_bForce && m_bIndexOk && ::GetTickCount()-m_dwIndexTick<QT_SM_INDEX_TTL_MS) return;
+    if(!a_bForce && m_bIndexOk){
+        if(::GetTickCount()-m_dwIndexTick<QT_SM_INDEX_TTL_MS){
+            m_bRefreshPending=FALSE;               // TTL 内新鲜池直接用（pending 理论已清，防御归零）
+            return;
+        }
+        // v1.0.188 stale-while-revalidate：池已建但 TTL 过期——旧池原样先用（快速窗口打开
+        // 路径零阻塞，原同步全量重建 2~4s 是「首次打开慢」根因），置挂起标记交主窗空闲
+        // 拍静默重建；池从未建过仍走下方同步构建（保底首开有数据）
+        m_bRefreshPending=TRUE;
+        return;
+    }
+    if(m_bBuilding) return;       // v1.0.193：异步重建进行中绝不并发同步重建（新池即将由 EndRebuildAsync 换入；旧池图标/条目仍被 UI 引用，不可销毁）
     EnsureRecentLoaded();
-    FreeIcons();                  // 旧池图标先全量销毁（防重建泄漏）
+    FreeIcons();                  // 旧池图标先全量销毁（防重建泄漏；调用方保证此时快速窗口不可见，无在用句柄/下标）
     m_aPool.RemoveAll();
-    BuildPool();
+    BuildPool(m_aPool,m_aRecent,NULL,(g_eQtLang==QT_LANG_EN));   // UI 同步路径：无取消旗标、语言读当前全局
     SyncRecentToPool();           // BuildPool 已按近远同步过 Recent 补池项；统一再拍一遍保一致
     m_bIndexOk=TRUE;
     m_dwIndexTick=::GetTickCount();
+    m_bRefreshPending=FALSE;
 #ifdef QT_TEST_MUTEX
     // 测试构建专用：池内容全量转储（QTL_log.flag 存在才落盘；交付构建无此代码路径）v1.0.147
     {
@@ -827,6 +944,114 @@ void CQtAppCatalog::EnsureIndex(BOOL a_bForce){
         }
     }
 #endif
+}
+
+// ==================== 异步重建（v1.0.193：池全量重建移出 UI 线程）====================
+
+// 工作线程（静态；独占写 ctx->aPool，只读 aRecent/bLangEn/lCancel，零触碰类成员）。
+// ctx 归属 UI 线程：本函数绝不 delete；完成/取消均 PostMessage 通知（hNotify 已销毁则
+// 系统丢弃，无副作用）。STA 初始化：QtResolveShortcut/Shell 枚举需 COM；S_FALSE（本线
+// 程已初始化过——实际不可能，防御性配对）同样须 CoUninitialize 平衡
+UINT WINAPI CQtAppCatalog::BuildThreadProc(LPVOID a_pv){
+    QT_POOL_BUILD_CTX* pCtx=(QT_POOL_BUILD_CTX*)a_pv;
+    if(!pCtx) return 0;
+    HRESULT hrCo=::CoInitializeEx(NULL,COINIT_APARTMENTTHREADED);
+    if(pCtx->lCancel==0)   // 启动即被取消（ShutdownAsync 抢先）则直接报取消
+        g_theCatalog.BuildPool(pCtx->aPool,pCtx->aRecent,&pCtx->lCancel,pCtx->bLangEn);
+    BOOL bDone=(pCtx->lCancel==0);   // 构建中途被取消=非完成态（UI 不换池）
+    if(pCtx->hNotify && ::IsWindow(pCtx->hNotify))
+        ::PostMessage(pCtx->hNotify,QT_WM_CATALOG_REBUILT,(WPARAM)(bDone?1:0),(LPARAM)pCtx);   // lParam=ctx 指针：处理器校验归属（旧线程晚到通知丢弃，防误收新 ctx）
+    if(SUCCEEDED(hrCo)) ::CoUninitialize();
+    return 0;
+}
+
+// 启动异步全量重建（主窗空闲拍调）：UI 线程填快照后起线程，本函数微秒级返回。
+// 进行中重复调用/主窗已销毁=FALSE（pending 保持，下拍再试）；_beginthreadex 失败回退
+// 同步重建由调用方 EnsureIndex 保底路径承担（本函数 FALSE 时不改变 m_bIndexOk 语义）
+BOOL CQtAppCatalog::BeginRebuildAsync(HWND a_hNotify){
+    if(m_bBuilding) return FALSE;                       // 防重入（上一次在建：等它的完成通知）
+    if(!a_hNotify || !::IsWindow(a_hNotify)) return FALSE;
+    EnsureRecentLoaded();                               // UI 线程收口懒加载（读盘只在此处，线程不碰 Config.ini）
+    QT_POOL_BUILD_CTX* pCtx=new QT_POOL_BUILD_CTX();
+    pCtx->hNotify=a_hNotify;
+    pCtx->bLangEn=(g_eQtLang==QT_LANG_EN);
+    pCtx->aRecent.Append(m_aRecent);                    // 最近记录快照（线程只读，RecordLaunch 并发追加不互扰）
+    UINT uTid=0;
+    HANDLE hThread=(HANDLE)_beginthreadex(NULL,0,BuildThreadProc,pCtx,0,&uTid);
+    if(hThread==NULL){                                  // 线程资源枯竭：回退（delete ctx，调用方可下次重试或保底同步建）
+        delete pCtx;
+        return FALSE;
+    }
+    m_hBuildThread=hThread;
+    m_pBuildCtx=pCtx;
+    m_bBuilding=TRUE;
+    return TRUE;
+}
+
+// 收线（QT_WM_CATALOG_REBUILT 处理器调）：线程已 PostMessage 仅剩 CoUninitialize+return
+// 尾巴，Wait 立即返回；a_bApply=调用方已过守卫（菜单/拖放/快速窗口不在场）才真换池。
+// 超时（理论不可达）：绝不 delete ctx（线程仍在用，防悬空）——CloseHandle 句柄后线程
+// 对象由系统在退出时回收，ctx 一处堆延迟到进程退出，可接受不算泄露
+void CQtAppCatalog::EndRebuildAsync(LPARAM a_lCtx,BOOL a_bApply){
+    if(!m_bBuilding) return;
+    if(a_lCtx!=0 && (void*)a_lCtx!=(void*)m_pBuildCtx) return;   // v1.0.193 归属校验：旧线程晚到通知（其 ctx 已被收线/替换）丢弃，防误收线误换池
+    if(m_hBuildThread){
+        if(!a_bApply && m_pBuildCtx) ::InterlockedExchange(&m_pBuildCtx->lCancel,1);   // 仅不 apply 才取消让线程尽快收尾（v1.0.200 勘误：原无条件置位后下方 lCancel==0 判定恒假——v1.0.193 起后台重建结果从未真正换入过池，TTL 静默重建一直空转，首填路径依赖本修复）
+        DWORD dwWait=::WaitForSingleObject(m_hBuildThread,2000);
+        BOOL bExited=(dwWait==WAIT_OBJECT_0);
+        ::CloseHandle(m_hBuildThread);                  // 线程对象引用计数：未退出时关闭句柄亦安全，退出后系统自动清理
+        m_hBuildThread=NULL;
+        if(m_pBuildCtx && bExited){
+            BOOL bDone=(m_pBuildCtx->lCancel==0);       // 线程已退出的终态：全程未被取消=完整结果（apply 路程上无人置位，此处判读安全）
+            if(a_bApply && bDone){
+                // 换池：旧图标全毁（无在用句柄——调用方保证快速窗口不可见）→新池搬入→刷新 TTL
+                FreeIcons();
+                m_aPool.RemoveAll();
+                int iN=(int)m_pBuildCtx->aPool.GetSize();
+                for(int i=0;i<iN;i++){
+                    QT_APP_ITEM itm=m_pBuildCtx->aPool[i];   // CArray Add 非常量引用口径
+                    m_aPool.Add(itm);
+                }
+                SyncRecentToPool();   // v1.0.201：工作线程池条目 ftLast 恒 0（BuildPool 不拍时间戳），
+                                      // 换池后必须同步拍入 m_aRecent 的时间戳/次数+补在建期新启动的
+                                      // 最近项，否则 DefaultView（只收 ftLast!=0）恒空=最近程序整节
+                                      // 消失（同步路径 EnsureIndex 一直有此拍；v1.0.193~199 异步换池
+                                      // 因取消旗缺陷从未生效故未暴露，v1.0.200 换池成真后显形）
+                m_bIndexOk=TRUE;
+                m_dwIndexTick=::GetTickCount();
+                m_bRefreshPending=FALSE;
+            }
+            delete m_pBuildCtx;                         // 线程已确认退出：ctx 归还堆
+            m_pBuildCtx=NULL;
+        }
+        // bExited=FALSE（200ms 尾巴都没跑完，理论不可达）：ctx 留给线程，m_pBuildCtx/m_bBuilding 照常复位（句柄已关，线程自灭）
+    }else if(m_pBuildCtx){                              // 无句柄却有 ctx=不该发生的状态，防御性清
+        delete m_pBuildCtx;
+        m_pBuildCtx=NULL;
+    }
+    m_bBuilding=FALSE;
+}
+
+// 退出收线（主窗 OnDestroy 调）：置取消→枚举循环逐条退出（单条最迟一条慢 .lnk）→Wait 3s
+// 兑现→CloseHandle；超时不 delete ctx（防线程悬空，进程即将退出可接受）；此后消息队列
+// 里可能残留的完成通知不会再被处理（窗口销毁后消息循环已结束），与处理器收线互斥安全
+void CQtAppCatalog::ShutdownAsync(){
+    if(!m_bBuilding) return;
+    if(m_pBuildCtx) ::InterlockedExchange(&m_pBuildCtx->lCancel,1);
+    if(m_hBuildThread){
+        DWORD dwWait=::WaitForSingleObject(m_hBuildThread,3000);
+        BOOL bExited=(dwWait==WAIT_OBJECT_0);
+        ::CloseHandle(m_hBuildThread);
+        m_hBuildThread=NULL;
+        if(m_pBuildCtx && bExited){
+            delete m_pBuildCtx;
+            m_pBuildCtx=NULL;
+        }
+    }else if(m_pBuildCtx){
+        delete m_pBuildCtx;
+        m_pBuildCtx=NULL;
+    }
+    m_bBuilding=FALSE;
 }
 
 // 下标集排序：ftLast 降序→名称升序（缺省视图与搜索结果同构，FR-B4/B6）
@@ -1072,8 +1297,20 @@ BOOL CQtAppCatalog::Activate(int a_iIdx,HWND a_hWndErrOwner){
         ::MessageBox(a_hWndErrOwner,sMsg,QtLS(QT_TXT_MSG_ERR_TITLE),MB_OK|MB_ICONERROR);
         return FALSE;
     }
-    // 成功启动且目标为绝对路径 exe 才记埋点（其余目标由 RecordLaunch 入口过滤）
-    if(QtIsAbsPath(pItem->sPath) && pItem->sPath.Right(4).CompareNoCase(_T(".exe"))==0)
+    // 成功启动记埋点：绝对路径 .exe 直记；.lnk 条目经 QtResolveShortcut 解目标 exe 再记
+    //（搜索命中多为 .lnk，此前漏记=快速窗口搜索执行的程序不进「最近程序」v1.0.208）；
+    // UWP/AUMID 条目（shell:AppsFolder\…，如计算器）直接记 AUMID 形（池内同键命中历史视图
+    // 即显；此前两道闸拒收=用户实报「开计算器不进历史而画笔正常」v1.0.209）；
+    // 其余目标（文档/脚本/系统入口）由 RecordLaunch 入口过滤天然不记
+    if(pItem->byKind==QT_APP_UWP || QtIsAumidPath(pItem->sPath))
         RecordLaunch(pItem->sPath);
+    else if(QtIsAbsPath(pItem->sPath) && pItem->sPath.Right(4).CompareNoCase(_T(".exe"))==0)
+        RecordLaunch(pItem->sPath);
+    else if(pItem->sPath.Right(4).CompareNoCase(_T(".lnk"))==0){
+        CString sLnkTarget,sLnkArgs,sLnkDir,sLnkDesc;
+        if(QtResolveShortcut(pItem->sPath,sLnkTarget,sLnkArgs,sLnkDir,sLnkDesc)
+            && QtIsAbsPath(sLnkTarget) && sLnkTarget.Right(4).CompareNoCase(_T(".exe"))==0)
+            RecordLaunch(sLnkTarget);
+    }
     return TRUE;
 }

@@ -60,6 +60,18 @@
     <ClInclude Include="SysAreaWnd.h">
       <Filter>头文件</Filter>
     </ClInclude>
+    <ClInclude Include="QtLunar.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="ScheduleMgr.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="ScheduleDlg.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="SchedMgrDlg.h">
+      <Filter>头文件
+    </ClInclude>
     <ClInclude Include="StartCatalog.h">
       <Filter>头文件</Filter>
     </ClInclude>
@@ -160,6 +172,10 @@
     </ClCompile>
     <ClCompile Include="EdgeBarWnd.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="SysAreaWnd.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="QtLunar.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="ScheduleMgr.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="ScheduleDlg.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="SchedMgrDlg.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="StartCatalog.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="StartMenuWnd.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="DlgSettings.cpp"><Filter>源文件</Filter></ClCompile>

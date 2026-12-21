@@ -50,7 +50,7 @@ typedef std::list<CString> CListString;   // 基础类型显式 std:: 限定（F
 
 
 const CString DEF_APPLICATION_TITLE =_T("闪现");      // 软件名中文来源；英文模式经 QtAppTitle() 显示"QuickTool" 2026.10.22
-const CString DEF_APPLICATION_VER   =_T("v1.0.155");  // 版本串（详细改版史以 readme.txt 为准，本行不赘述）2026.11.25
+const CString DEF_APPLICATION_VER   =_T("v1.0.213");  // 版本串（详细改版史以 readme.txt 为准，本行不赘述）2026.12.15
 CString QtAppTitle();  // 按当前语言返回软件名：英文"QuickTool"/中文"闪现"（主窗标题/标题栏 tooltip/关于窗共用）2026.10.22
 BOOL QtThreadInMenuMode();  // 本线程是否处于 TrackPopupMenu 菜单模态（可见 #32768 菜单窗在场检测，v1.0.106 换判据防 GUI_INMENUMODE 残留冻死置顶维护）：模态循环期间 WM_TIMER 照常分发，置顶维护入口据此冻结 z 序操作（实现在 QuickToolDlg.cpp）
 BOOL QtDragInProgress();    // v1.0.119 拖放进行期停火判据：跨进程拖放（资源管理器拖文件到树/图标区）期间置顶重申/对抗压制/出拳抢前台/AttachThreadInput 都会打断源进程 DoDragDrop 模态循环致拖放中断（实现在 QuickToolDlg.cpp）
@@ -65,6 +65,8 @@ void QtLogCoverOffender(LPCTSTR a_szTag,HWND a_hOff,HWND a_hSelf); // v1.0.107 �
 BOOL QtSuppressCoverWnd(HWND a_hSelf,HWND a_hOff,LPCTSTR a_szTag); // v1.0.107 对抗压制：遮挡窗 HWND_BOTTOM 压底+带内邻位压下（每步回读 z 序验证；失败记 deny+GetLastError；系统壳面绝不压；实现在 QuickToolDlg.cpp）
 BOOL QtImeHoldAbove(HWND a_hSelf,HWND a_hExtra,HWND* a_phVictim=NULL,HWND* a_phIme=NULL); // v1.0.108 输入法让位总闸（v1.0.109 双受害窗，v1.0.111 下方链+沉窗对出参：确认受害窗压着输入法窗时交出句柄；实现在 QuickToolDlg.cpp）
 BOOL QtImeSoftHold();   // v1.0.111 软预持：本进程窗持焦（带插入符=文本输入位）且输入法开启（中文）态=候选窗随时到场期，置顶重申全链停火（实现在 QuickToolDlg.cpp）
+HWND QtTrayOverflowWnd(void); // v1.0.203 折叠托盘溢出窗（explorer 的 NotifyIconOverflowWindow，TOPMOST 面板）可见句柄，不可见/不在场=NULL：贴边收缩豁免、遮挡检测跳过、主窗/边条置顶维护让位、唤出/溢出钮沉窗的单一事实源（实现在 QuickToolDlg.cpp）
+void QtYieldToTrayOverflow(HWND a_hSelf,LPCTSTR a_szTag); // v1.0.203 让位沉窗：a_hSelf 仍在折叠托盘面板上方时沉到其正下（只动自家窗；已在其下/自身隐藏=无操作；实现在 QuickToolDlg.cpp）
 
 
 // ==================== 界面语言/主题运行时状态 2026.10.22 ====================
@@ -97,7 +99,7 @@ enum QT_TXT {
     QT_TXT_POP_COPY_NAME,     // 树右键：复制文件名
     QT_TXT_POP_REFRESH,       // 树右键：刷新
     QT_TXT_POP_OPEN_LOCATION, // 树右键：打开文件所在位置
-    QT_TXT_POP_OPEN_SHORTCUT, // 树右键：打开快捷键所指向的位置
+    QT_TXT_POP_OPEN_SHORTCUT, // 树右键：打开目标所在位置（v1.0.206 统一命名，原「打开快捷键所指向的位置」）
     QT_TXT_ICON_OPEN,         // 图标区右键：打开目标位置
     QT_TXT_ICON_PROPERTY,     // 图标区右键：修改属性
     QT_TXT_ICON_DELETE,       // 图标区右键：从图标区删除
@@ -167,7 +169,7 @@ enum QT_TXT {
     QT_TXT_CAL_WDAY_THU,       // 月历列头：四
     QT_TXT_CAL_WDAY_FRI,       // 月历列头：五
     QT_TXT_CAL_WDAY_SAT,       // 月历列头：六
-    QT_TXT_WR_OPENLOC,         // 窗口列表右键：打开程序所在位置 2026.11.02
+    QT_TXT_WR_OPENLOC,         // 窗口列表右键：打开目标所在位置（v1.0.206 统一命名，原「打开程序所在位置」）
     QT_TXT_WR_COPYPATH,        // 窗口列表右键：复制路径 2026.11.02
     QT_TXT_WR_AUTOSORT,        // 窗口列表右键：自动排序（按进程名）2026.11.25
     // ---- 开始按钮+开始菜单（v1.0.93）2026.11.02 ----
@@ -198,7 +200,6 @@ enum QT_TXT {
     // ---- Jump List 最近打开（v1.0.150；2026.11.26 v1.0.151 修正块位：枚举须与文本表
     // 同序——此前插在 SM 块前而表追加在表尾，索引错位 24 槽致取词串位，经「打开」子菜
     // 单标题暴露（v1.0.150 列表窗文案同源错位一并修复），现统一置于两处末尾 ----
-    QT_TXT_WR_JUMPLIST,        // 窗口列表右键：「打开」子菜单末项：完整列表窗 2026.11.26
     QT_TXT_JUMP_TITLE,         // 最近打开文件列表窗标题（含 %s 进程名占位）2026.11.26
     QT_TXT_JUMP_COL_PATH,      // 最近打开文件列表：文件列头 2026.11.26
     QT_TXT_JUMP_COL_TIME,      // 最近打开文件列表：打开时间列头 2026.11.26
@@ -206,10 +207,110 @@ enum QT_TXT {
     QT_TXT_JUMP_SRC_AUTO,      // 最近打开文件列表：自动记录来源标签 2026.11.26
     QT_TXT_JUMP_EMPTY,         // 最近打开文件列表：空记录提示 2026.11.26
     QT_TXT_JUMP_TIP,           // 最近打开文件列表：底栏双击操作提示 2026.11.26
-    QT_TXT_WR_OPEN_SUB,        // 窗口列表右键：「打开」子菜单标题（内列该进程最近打开文件）2026.11.26
     QT_TXT_JUMP_MORE,          // 「打开」子菜单超额首项：更多 ...（>20 条时点击弹全量选择窗）2026.11.26
     QT_TXT_JUMP_TIP_OPEN,      // 最近打开文件选择窗（更多）：底栏双击打开提示 2026.11.26
     QT_TXT_SET_SHRINKDELAY,    // 设置窗：鼠标离开主窗后自动折叠延时标签（毫秒）2026.11.27
+    QT_TXT_WR_RECENT_SUB,      // 窗口列表右键：「最近打开」子菜单标题（显示该任务最近打开的文件，「打开」子菜单保持原样）2026.11.28
+    QT_TXT_JUMP_EMPTY_SUB,     // v1.0.158 窗口列表右键：「最近打开」子菜单空态置灰提示项 2026.11.28
+    QT_TXT_MSG_COPY_FAIL,      // v1.0.165 图标区拖到树文件夹：复制 .lnk 失败提示（复制语义替代移动，原件不删）2026.11.30
+    // ---- 月历日程/提醒（v1.0.174 任务8335b546）：枚举与 zh/en 表同步尾插 ----
+    QT_TXT_SCH_MENU_ADD,        // 月历日格右键：添加日程
+    QT_TXT_SCH_MENU_EDIT,       // 月历日格右键：修改日程
+    QT_TXT_SCH_MENU_DEL,        // 月历日格右键：删除日程
+    QT_TXT_SCH_DLG_ADD,         // 日程编辑窗标题：新建日程
+    QT_TXT_SCH_DLG_EDIT,        // 日程编辑窗标题：修改日程
+    QT_TXT_SCH_TYPE,            // 区块：类型
+    QT_TXT_SCH_TYPE_EVENT,      // 类型：日程
+    QT_TXT_SCH_TYPE_BIRTHDAY,   // 类型：生日
+    QT_TXT_SCH_TYPE_ANNIV,      // 类型：纪念日
+    QT_TXT_SCH_TYPE_COUNTDOWN,  // 类型：倒数日
+    QT_TXT_SCH_TIME,            // 区块：提醒时间
+    QT_TXT_SCH_TIME_DATE,       // 提醒时间：日期
+    QT_TXT_SCH_TIME_CLOCK,      // 提醒时间：时间
+    QT_TXT_SCH_REPEAT,          // 区块：重复
+    QT_TXT_SCH_RP_NONE,         // 不重复
+    QT_TXT_SCH_RP_DAILY,        // 每天
+    QT_TXT_SCH_RP_WEEKDAYS,     // 周一到周五
+    QT_TXT_SCH_RP_WEEKLY,       // 每周
+    QT_TXT_SCH_RP_WEEKEND,      // 周末
+    QT_TXT_SCH_RP_MONTHLY,      // 每月
+    QT_TXT_SCH_RP_YEARLY,       // 每年
+    QT_TXT_SCH_RP_CUSTOM,       // 自定义
+    QT_TXT_SCH_FREQ,            // 区块：频率
+    QT_TXT_SCH_FREQ_DAY,        // 频率：天
+    QT_TXT_SCH_FREQ_WEEK,       // 频率：周
+    QT_TXT_SCH_FREQ_MONTH,      // 频率：月
+    QT_TXT_SCH_FREQ_YEAR,       // 频率：年
+    QT_TXT_SCH_EVERY,           // 每 N 天：前缀「每」
+    QT_TXT_SCH_END,             // 区块：结束重复
+    QT_TXT_SCH_END_NEVER,       // 永不重复
+    QT_TXT_SCH_END_DATE,        // 时间（结束日期）
+    QT_TXT_SCH_END_COUNT,       // 次数
+    QT_TXT_SCH_ADV,             // 区块：提醒设置
+    QT_TXT_SCH_ADV_REMIND,      // 提醒
+    QT_TXT_SCH_ADV_START,       // 开始时
+    QT_TXT_SCH_ADV_5M,          // 5 分钟前
+    QT_TXT_SCH_ADV_10M,         // 10 分钟前
+    QT_TXT_SCH_ADV_15M,         // 15 分钟前
+    QT_TXT_SCH_ADV_30M,         // 30 分钟前
+    QT_TXT_SCH_ADV_1H,          // 1 小时前
+    QT_TXT_SCH_ADV_1D,          // 1 天前
+    QT_TXT_SCH_ADV_2D,          // 2 天前
+    QT_TXT_SCH_ADV_1W,          // 1 周前
+    QT_TXT_SCH_ADV_CUSTOM,      // 自定义
+    QT_TXT_SCH_ADV_DAYS,        // 自定义提前量：天
+    QT_TXT_SCH_ADV_HOURS,       // 自定义提前量：小时
+    QT_TXT_SCH_ADV_MINS,        // 自定义提前量：分钟
+    QT_TXT_SCH_ALARM,           // 区块：闹钟提醒
+    QT_TXT_SCH_ALARM_ON,        // 到点播放闹铃
+    QT_TXT_SCH_NOTE,            // 区块：备注
+    QT_TXT_SCH_ERR_MASK_EMPTY,  // 校验：自定义重复请至少勾选一项
+    QT_TXT_SCH_ERR_END_BEFORE,  // 校验：结束日期须晚于提醒日期
+    QT_TXT_SCH_DEL_CONFIRM,     // 删除日程二次确认（含 %s 占位：类型+时间+备注）
+    QT_TXT_SCH_REMIND_CLOSE,    // 提醒窗：关闭
+    QT_TXT_SCH_REMIND_HINT,     // 提醒窗：提示行（点击窗口关闭）
+    // ---- 日程摘要区（v1.0.175：备注下方实时提示，枚举与 zh/en 表同步尾插）----
+    QT_TXT_SCH_SUM_LABEL,       // 摘要区标签：提示
+    QT_TXT_SCH_SUM_EACH,        // 每个（周几/周末列举前缀）
+    QT_TXT_SCH_SUM_DE,          // 连接词：的 / " at "
+    QT_TXT_SCH_SUM_SEP,         // 列表分隔：、
+    QT_TXT_SCH_SUM_COMMA,       // 句段分隔：，
+    QT_TXT_SCH_SUM_DAY_FMT,     // %d 日
+    QT_TXT_SCH_SUM_MON_FMT,     // %d 月
+    QT_TXT_SCH_SUM_EVERN_FMT,   // 每 %d 天
+    QT_TXT_SCH_SUM_END_CNT_FMT, // 重复次数 %d 次
+    QT_TXT_SCH_SUM_END_DATE_FMT,// 直到 %04d.%02d.%02d 日
+    QT_TXT_SCH_SUM_END_NEVER,   // 永不结束
+    QT_TXT_SCH_SUM_ALARM,       // +闹铃
+    QT_TXT_SCH_SUM_NONE_FMT,    // 不重复全日期：%d年%d月%d日 %s
+    // ---- 日程管理窗（v1.0.178：枚举与 zh/en 表同步尾插）----
+    QT_TXT_SCH_MENU_VIEW,       // 日格右键：查看日程
+    QT_TXT_SCHM_TITLE,          // 管理窗标题：日程管理
+    QT_TXT_SCHM_ALLTYPE,        // 类型下拉：全部（类型）
+    QT_TXT_SCHM_ALLRANGE,       // 范围按钮：全部（日期）
+    QT_TXT_SCHM_PREVDAY,        // 前一天
+    QT_TXT_SCHM_TODAY,          // 今天（范围按钮）
+    QT_TXT_SCHM_NEXTDAY,        // 后一天
+    QT_TXT_SCHM_THISWEEK,       // 本周
+    QT_TXT_SCHM_PREVMON,        // 上月
+    QT_TXT_SCHM_THISMON,        // 本月
+    QT_TXT_SCHM_NEXTMON,        // 下月
+    QT_TXT_SCHM_COL_START,      // 列头：开始日期
+    QT_TXT_SCHM_COL_END,        // 列头：结束日期
+    QT_TXT_SCHM_COL_TRIG,       // 列头：触发条件
+    QT_TXT_SCHM_COL_ENDC,       // 列头：结束条件
+    QT_TXT_SCHM_COL_CNT,        // 列头：重复次数
+    QT_TXT_SCHM_MENU_EDIT,      // 列表右键：编辑日程
+    QT_TXT_SCHM_DEL_TITLE,      // 删除选择窗标题：删除日程
+    QT_TXT_SCHM_DEL_ONE,        // 删除方式：仅删除本次活动
+    QT_TXT_SCHM_DEL_FROM,       // 删除方式：删除此活动和将来的活动
+    QT_TXT_SCHM_DEL_ALL,        // 删除方式：删除所有活动
+    QT_TXT_SCHM_DEL_HINT,       // 删除选择窗提示
+    QT_TXT_SYS_SHOWDESKTOP,   // 系统区时钟右键：显示桌面（尾插：枚举须与 zh/en 表同位，2026.12.08）
+    QT_TXT_SYS_TASKMANAGER,   // 系统区时钟右键：任务管理器（尾插同上 2026.12.08）
+    QT_TXT_ICON_COPY_PATH,    // 图标区右键：复制路径（复制 .lnk 指向的目标文件路径；尾插同上 2026.12.09）
+    QT_TXT_SM_MENU_OPENLOC,   // 快速窗口搜索列表右键：打开目标所在位置（尾插同上 2026.12.15）
+    QT_TXT_SM_MENU_COPYPATH,  // 快速窗口搜索列表右键：复制路径（尾插同上 2026.12.15）
     QT_TXT_COUNT
 };
 LPCTSTR QtLS(QT_TXT a_eIdx);  // 按当前语言（g_eQtLang）取界面文本，越界兜底中文

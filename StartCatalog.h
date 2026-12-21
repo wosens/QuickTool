@@ -14,6 +14,10 @@
 // 是「搜得到」的第一梯队（序号 lnk 以目标 exe 名检索，文件名/描述/口语别名多键可搜）；
 // 开始菜单 .lnk 显示名改用 shell 本地化名（desktop.ini 定名，Accessories\Paint.lnk→
 // 「画图」），目标 exe 名入关键词保英文可搜。
+// v1.0.204 自建源全深度+直启白名单：树目录惰性加载无深度限，池递归深度 3→99 同口径全收
+//（树内深层 .lnk 此前被 3 层闸漏收）；树/分组里展示且可双击启动的非 .lnk（.exe/.bat/.cmd/
+// .scf/.url）入池可搜（sPath=原文件直启），文档/库类不入池防污染；树根 [PathN] 取消 64
+// 上限与主窗同口径；自建阶段预算 500→2000ms 覆盖全量枚举（后台线程内不影响 UI）。
 // 持久化：Config.ini [RecentApps] 节（AppN=时间戳|次数|路径，整节重建回写先例=
 // [WndList]）；QuickPos.ini [StartMenu] 属 CStartMenuWnd（StartMenuWnd.cpp）。
 // 图标：惰性提取缓存（上限 QT_SM_ICON_CACHE_MAX），FreeIcons 全量 DestroyIcon。
@@ -65,6 +69,19 @@ struct QT_RECENT_REC {
     }
 };
 
+#define QT_WM_CATALOG_REBUILT (WM_APP+305)  // 全量池异步重建完成通知（v1.0.193；wParam=1 完成/0 取消，lParam=QT_POOL_BUILD_CTX* 归属校验）
+
+// 全量池异步重建上下文（v1.0.193：池重建移出 UI 线程）：堆分配归属 UI 线程；工作线程
+// 独占写 aPool、只读 aRecent/bLangEn/lCancel——零触碰 CQtAppCatalog 成员（免锁并发）
+struct QT_POOL_BUILD_CTX {
+    CArray<QT_APP_ITEM,QT_APP_ITEM&> aPool;        // 工作线程写→UI 线程 EndRebuildAsync 搬入 m_aPool
+    CArray<QT_RECENT_REC,QT_RECENT_REC&> aRecent;  // 启动前 UI 线程快照（工作线程只读，替代成员 m_aRecent）
+    HWND              hNotify;                     // 完成通知窗（主窗）
+    volatile LONG     lCancel;                     // 取消旗标：InterlockedExchange 置 1，枚举循环逐条查（预算闸同款）
+    BOOL              bLangEn;                     // 语言快照（设置词条双语取词）
+    QT_POOL_BUILD_CTX(){ hNotify=NULL; lCancel=0; bLangEn=FALSE; }
+};
+
 class CQtAppCatalog {
 public:
     CQtAppCatalog();
@@ -80,30 +97,40 @@ public:
     void ClearRecent();                             // 清空全部最近记录（全池 ftLast/次数清零+立即落盘）2026.11.04
 
     // ---- 搜索池（C-2：全量池）----
-    void EnsureIndex(BOOL a_bForce=FALSE);          // 60s TTL 缓存；500ms 预算/800 条封顶重建
+    void EnsureIndex(BOOL a_bForce=FALSE);          // TTL 内直接用缓存；v1.0.188 stale-while-revalidate：池已建但 TTL 过期不再同步重建（旧池即显+置挂起标记交空闲拍静默重建），仅池未建过才同步构建（保底首开有数据）；a_bForce=TRUE 强制重建
+    BOOL IsRefreshPending() const { return m_bRefreshPending!=FALSE; }   // 池已建但 TTL 过期待静默重建（主窗空闲拍据此触发 EnsureIndex(TRUE)，v1.0.188）
+    BOOL IsIndexReady() const { return m_bIndexOk!=FALSE; }   // 池已建标志（主窗 Timer4 预建判定/快速窗口首开免同步建池/OnCatalogRebuilt 首填分支共用）v1.0.200
     int  DefaultView(CArray<int,int>& a_riOut);     // 缺省视图：池内 ftLast!=0 条目按时间倒序（FR-B4/AC-8/AC-9 口径，v3 M2 定案）
     int  Query(const CString& a_sFilter,CArray<int,int>& a_riOut);   // 非空 filter 全池大小写不敏感子串过滤（sName）；
                                                     // 排序=ftLast 降序→名称升序；跨源同名去重只留一份
                                                     //（自建>PIN>最近>开始菜单>UWP>CPL>设置，v1.0.148）；空串不进 Query（返回 0）
     QT_APP_ITEM* Item(int a_iIdx);                  // 池条目（越界 NULL；重建前有效）
+
+    // ---- 异步重建（v1.0.193：全量重建移出 UI 线程——EnsureIndex(TRUE) 同步全量重建在
+    // 杀软/慢盘下逐条 .lnk 解链秒级，500ms 预算实跑 20s+ 曾卡死 UI）----
+    BOOL BeginRebuildAsync(HWND a_hNotify);         // 启动工作线程全量重建（UI 零阻塞；完成 PostMessage QT_WM_CATALOG_REBUILT wP=1，取消=0）；进行中重复调用返回 FALSE
+    void EndRebuildAsync(LPARAM a_lCtx,BOOL a_bApply);  // 收线（QT_WM_CATALOG_REBUILT 处理器调）：Wait+CloseHandle+delete ctx；a_lCtx=通知携带的 ctx 指针（不匹配当前在建 ctx=旧线程晚到通知直接丢弃）；a_bApply=安全时新池换入 m_aPool 并刷新 TTL
+    void ShutdownAsync();                           // 退出收线（主窗 OnDestroy 调）：置取消→Wait（超时不 delete ctx 防线程悬空）→CloseHandle
+    BOOL IsBuildingAsync() const { return m_bBuilding!=FALSE; }   // 异步重建进行中（防重入/诊断用）
     HICON ItemIcon(int a_iIdx,int a_iPx=32);        // 惰性提取（a_iPx>32 用 SHIL_EXTRALARGE 档；缓存上限 200）
     void FreeIcons();                               // 全量销毁缓存图标（菜单关闭调用）
     int  PinIndex(int a_iPin) const;                // 常用区固定项池下标（0..3；不在场 -1）
-    BOOL Activate(int a_iIdx,HWND a_hWndErrOwner);  // 启动分发（见 cpp 头注释）；成功 exe 记埋点
+    BOOL Activate(int a_iIdx,HWND a_hWndErrOwner);  // 启动分发（见 cpp 头注释）；成功 exe/.lnk 解析目标 exe 记埋点
 private:
     CQtAppCatalog(const CQtAppCatalog&);            // 禁拷贝（含 GDI 句柄成员）
     CQtAppCatalog& operator=(const CQtAppCatalog&);
 
     void EnsureRecentLoaded();                      // LoadRecent 懒加载收口
     void SyncRecentToPool();                        // 最近记录时间戳/次数同步到池内同键条目（RecordLoad/EnsureIndex 后）
-    int  FindByKey(LPCTSTR a_lpszKey) const;        // 池内按去重键查下标（-1=无）
-    void BuildPool();                               // 全量池重建（开始菜单 .lnk 递归+CPL 枚举+Recent 补池+PIN 追加）
-    int  AddPoolItem(const QT_APP_ITEM& a_itm);     // 入池（同键去重；返回池下标；池满丢弃返回 -1）
-    void EnumStartLinks(const CString& a_sDir,int a_iDepth,DWORD a_dwDeadline,BOOL a_bOwnNames);  // 目录 .lnk 递归（深度≤3；a_bOwnNames=软件内目录：检索键含 .lnk 文件名/描述/别名）v1.0.147
-    void EnumCpl(DWORD a_dwDeadline);               // 控制面板命名空间枚举（::(21EC2020…)）
-    void EnumAppsFolder(DWORD a_dwDeadline);        // shell:AppsFolder 枚举（UWP/系统应用→解析名直启）2026.11.03
-    void EnumSettings();                            // 系统设置词条静态表入池（ms-settings:/CPL 别名）2026.11.03
-    void EnumOwnLinks(DWORD a_dwDeadline);          // 软件内快捷方式枚举（Icons\ 分组目录+树目录列表→EnumStartLinks 自名模式）v1.0.147
+    int  FindByKey(LPCTSTR a_lpszKey) const;        // 池内按去重键查下标（-1=无；仅 UI 线程读 m_aPool）
+    static UINT WINAPI BuildThreadProc(LPVOID a_pv);   // 异步重建工作线程（独占写 ctx->aPool；CoInitializeEx STA）
+    void BuildPool(CArray<QT_APP_ITEM,QT_APP_ITEM&>& a_raPool,CArray<QT_RECENT_REC,QT_RECENT_REC&>& a_raRecent,volatile LONG* a_plCancel,BOOL a_bLangEn);   // 全量池重建（池/最近/取消旗标/语言全部参数化：UI 同步路径传 m_aPool/m_aRecent/NULL，工作线程传 ctx 成员）v1.0.193
+    int  AddPoolItem(CArray<QT_APP_ITEM,QT_APP_ITEM&>& a_raPool,const QT_APP_ITEM& a_itm);  // 入池（同键去重；返回池下标；池满丢弃返回 -1）v1.0.193 参数化
+    void EnumStartLinks(const CString& a_sDir,int a_iDepth,DWORD a_dwDeadline,BOOL a_bOwnNames,CArray<QT_APP_ITEM,QT_APP_ITEM&>& a_raPool,volatile LONG* a_plCancel,int a_iMaxDepth);  // 目录 .lnk 递归（a_iMaxDepth=深度上限：开始菜单源 QT_SM_LINK_DEPTH=3 维持现状/自建源 QT_SM_OWN_LINK_DEPTH=99 全深度 v1.0.204；a_bOwnNames=软件内目录：检索键含 .lnk 文件名/描述/别名+非 .lnk 白名单直启）v1.0.147；v1.0.193 加池/取消参数（循环体逐条查取消+预算双闸）
+    void EnumCpl(DWORD a_dwDeadline,CArray<QT_APP_ITEM,QT_APP_ITEM&>& a_raPool,volatile LONG* a_plCancel);           // 控制面板命名空间枚举（::(21EC2020…)）
+    void EnumAppsFolder(DWORD a_dwDeadline,CArray<QT_APP_ITEM,QT_APP_ITEM&>& a_raPool,volatile LONG* a_plCancel);    // shell:AppsFolder 枚举（UWP/系统应用→解析名直启）2026.11.03
+    void EnumSettings(CArray<QT_APP_ITEM,QT_APP_ITEM&>& a_raPool,BOOL a_bLangEn,volatile LONG* a_plCancel);          // 系统设置词条静态表入池（ms-settings:/CPL 别名）2026.11.03
+    void EnumOwnLinks(DWORD a_dwDeadline,CArray<QT_APP_ITEM,QT_APP_ITEM&>& a_raPool,volatile LONG* a_plCancel);      // 软件内快捷方式枚举（Icons\ 分组目录+树目录列表→EnumStartLinks 自名模式）v1.0.147
     void SortIndices(CArray<int,int>& a_raIdx) const;   // 下标集排序：ftLast 降序→名称升序
 
     CArray<QT_APP_ITEM,QT_APP_ITEM&> m_aPool;       // 合并去重后的全池
@@ -111,9 +138,13 @@ private:
     BOOL   m_bRecentLoaded;                         // [RecentApps] 已读盘
     BOOL   m_bIndexOk;                              // 池已构建
     DWORD  m_dwIndexTick;                           // 池构建时刻（TTL 判定）
+    BOOL   m_bRefreshPending;                       // 池已建但 TTL 过期待静默重建（v1.0.188 stale-while-revalidate：打开路径旧池零阻塞，主窗空闲拍重建）
     BOOL   m_bDirty;                                // 最近记录有未落盘变更
     DWORD  m_dwLastFlush;                           // 上次写盘时刻（10s 防抖）
     int    m_iIconCached;                           // 已缓存图标数（上限闸）
+    HANDLE m_hBuildThread;                          // 异步重建工作线程句柄（NULL=无；_beginthreadex 句柄，EndRebuildAsync/ShutdownAsync CloseHandle 收口）v1.0.193
+    QT_POOL_BUILD_CTX* m_pBuildCtx;                 // 在建上下文（堆分配归属 UI 线程；工作线程只写 aPool/lCancel）v1.0.193
+    BOOL   m_bBuilding;                             // 异步重建进行中（UI 线程独占写；BeginRebuildAsync 防重入/EnsureIndex 同步构建闸）v1.0.193
 };
 
 extern CQtAppCatalog g_theCatalog;                  // stdafx.h 同句声明（此处再出一次便于本头独立编译）

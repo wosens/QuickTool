@@ -22,6 +22,8 @@
 #define QT_SMMENU_SB_THUMB_MIN 24    // 滚动条滑块最小高（逻辑 px，短列表也可抓）v1.0.104
 #define QT_SM_CTX_DEL         2001   // 瓦片右键菜单命令：删除单条历史
 #define QT_SM_CTX_CLEAR       2002   // 瓦片右键菜单命令：清空全部历史
+#define QT_SM_CTX_OPENLOC     2003   // 搜索列表右键菜单命令：打开目标所在位置 v1.0.206
+#define QT_SM_CTX_COPYPATH    2004   // 搜索列表右键菜单命令：复制路径 v1.0.206
 #define QT_SMMENU_GRID_PAD      8    // 网格左右留白
 #define QT_SMMENU_MARGIN       12    // 顶带左右边距
 #define QT_SMMENU_ICON_PT      24    // 瓦片图标基准（点制：24pt=32px@100%/40px@125%/48px@150%，AC-2 口径）
@@ -311,8 +313,35 @@ void CStartMenuWnd::Open(CRect a_rcSlot){
     SetForegroundWindow();
     m_editSearch.SetFocus();
     // 数据接线：池（TTL 缓存）→缺省视图（Recent 时间倒序，v3 M2 定案）
+    // v1.0.200：池从未建过（启动预建未及完成/被跳过）不再同步 EnsureIndex 全量建池
+    // （数百条 .lnk 解链秒级，杀软/冷盘 20s+，是首开慢的根因）——改起后台线程重建，
+    // 窗口即显列表暂空，建毕主窗 OnCatalogRebuilt 首填分支换池并现场 Refilter 填充；
+    // 异步在建中（预建已起）同样即显空窗等通知；线程起不来（资源枯竭/主窗失效）才
+    // 回退同步建池保底（首开有数据，慢总比空强）
+    if(!g_theCatalog.IsIndexReady() && !g_theCatalog.IsBuildingAsync()){
+        HWND hMain=(m_hMainWnd && ::IsWindow(m_hMainWnd))?m_hMainWnd:NULL;
+        if(hMain && g_theCatalog.BeginRebuildAsync(hMain)){
+            QtEdgeBarLog(_T("SM-OPEN firstfill async kick=1 (empty view until rebuilt)"));   // 取证（QTL_log.flag 门控）v1.0.200
+            m_aView.RemoveAll();                    // 池未建→空视图（选区/滚动已在上方归零）
+            Invalidate(FALSE);
+            return;                                 // 建毕通知走主窗换池+现场刷新，此处不再接线
+        }
+        QtEdgeBarLog(_T("SM-OPEN firstfill async kick=0 fallback sync"));                     // 取证（QTL_log.flag 门控）v1.0.200
+    }
     g_theCatalog.EnsureIndex(FALSE);
     g_theCatalog.DefaultView(m_aView);
+    Invalidate(FALSE);
+}
+
+// 池重建后现场刷新（v1.0.200）：首开触发的后台建池完成时窗口正开着——保留当前搜索词
+// 重取视图（空=DefaultView 缺省；非空=Query 过滤），选区/滚动随 Refilter 归零；Refilter
+// 只失效程序区，常用区/顶带靠整窗 Invalidate 补（PIN 绘制每拍现取 PinIndex，无缓存失效）
+void CStartMenuWnd::RefreshData(){
+    if(!IsOpen()) return;
+    CString sText;
+    if(m_editSearch.GetSafeHwnd()) m_editSearch.GetWindowText(sText);
+    QtEdgeBarLog(_T("SM-REFRESH text='%s'"),(LPCTSTR)sText);   // 取证（QTL_log.flag 门控）v1.0.200
+    Refilter(sText);
     Invalidate(FALSE);
 }
 
@@ -718,6 +747,55 @@ void CStartMenuWnd::OnLButtonUp(UINT nFlags, CPoint point){
 
 // ==================== 瓦片右键菜单（v1.0.103：删除/清空最近历史）====================
 
+// ---- v1.0.206 右键「打开目标所在位置/复制路径」共用助手（文件内 static，不外露）----
+// 启动对象→可定位本地目标：非绝对路径（::{GUID}/ms-settings:/control.exe/.cpl/qt:*
+// 伪指令）返回空串→菜单两项灰显；.lnk 经 IShellLink 解链取目标（解不出/目标空返回
+// 空串）。语义同主窗 CQuickToolDlg::GetShortcutTargetPath（此处无法直调，独立实现）
+static CString QtSmResolveTarget(const CString& a_sPath){
+    CString sPath=a_sPath;
+    sPath.Trim();
+    if(sPath.GetLength()<3 || sPath.GetAt(1)!=_T(':') || sPath.GetAt(2)!=_T('\\')) return CString();
+    if(sPath.Right(4).CompareNoCase(_T(".lnk"))!=0) return sPath;
+    IShellLink* pLink=NULL;
+    if(FAILED(::CoCreateInstance(CLSID_ShellLink,NULL,CLSCTX_INPROC_SERVER,IID_IShellLink,(void**)&pLink)) || !pLink)
+        return CString();
+    IPersistFile* pFile=NULL;
+    if(FAILED(pLink->QueryInterface(IID_IPersistFile,(void**)&pFile)) || !pFile){
+        pLink->Release();
+        return CString();
+    }
+    CString sTarget;
+    if(SUCCEEDED(pFile->Load(sPath,STGM_READ))){
+        TCHAR szBuf[MAX_PATH]={0};
+        if(SUCCEEDED(pLink->GetPath(szBuf,MAX_PATH,NULL,SLGP_RAWPATH))) sTarget=szBuf;
+    }
+    pFile->Release();
+    pLink->Release();
+    return sTarget;
+}
+
+// 文本入剪贴板（语义同主窗 CQuickToolDlg::CopyTextToClipboard；全局分配失败/接管
+// 失败均 GlobalFree 收口，防泄漏）
+static void QtSmCopyTextToClipboard(HWND a_hWnd,const CString& a_sText){
+    if(a_sText.IsEmpty()) return;
+    if(!::OpenClipboard(a_hWnd)) return;
+    ::EmptyClipboard();
+    int iCount=a_sText.GetLength()+1;
+    HGLOBAL hGlobal=::GlobalAlloc(GMEM_MOVEABLE,iCount*sizeof(TCHAR));
+    if(hGlobal!=NULL){
+        LPTSTR lpszData=(LPTSTR)::GlobalLock(hGlobal);
+        if(lpszData!=NULL){
+            _tcscpy_s(lpszData,iCount,(LPCTSTR)a_sText);
+            ::GlobalUnlock(hGlobal);
+            UINT uFormat=(sizeof(TCHAR)==sizeof(WCHAR))?CF_UNICODETEXT:CF_TEXT;
+            if(::SetClipboardData(uFormat,hGlobal)==NULL) ::GlobalFree(hGlobal);   // 系统接管失败时释放
+        }else{
+            ::GlobalFree(hGlobal);
+        }
+    }
+    ::CloseClipboard();
+}
+
 // 删除/清空后刷新当前视图：取搜索框现词走 Refilter（空词=恢复缺省 Recent，非空=保持过滤）
 void CStartMenuWnd::RefreshView(){
     CString sText;
@@ -730,6 +808,10 @@ void CStartMenuWnd::RefreshView(){
 // 失活收窗矩阵（模态闸先例=ActivatePin）；TPM_RETURNCMD 同步取选中项（主窗菜单先例）。
 // v1.0.115：程序区矩形内无图标空白（空槽/网格空位）也弹菜单——未命中图标时「删除」禁用
 // （空键灰显）、「清空」保留；程序区外（搜索框/顶带/PIN/底带）仍不弹
+// v1.0.206：新增「打开目标所在位置/复制路径」（与树/窗口列表同名项统一）：未命中条目或
+// 目标非本地文件（::{GUID}/ms-settings:/control.exe/.cpl/qt:* 伪指令、.lnk 解链失败或
+// 目标不存在）两项灰显；命中本地文件则 explorer /select 定位（目录直开）/复制解析后
+// 完整目标路径入剪贴板（与树右键「复制路径」同语义）
 void CStartMenuWnd::OnContextMenu(CWnd* pWnd, CPoint point){
     UNREFERENCED_PARAMETER(pWnd);
     if(point.x<0 && point.y<0) return;            // 键盘 Shift+F10 无锚点：不弹
@@ -738,9 +820,10 @@ void CStartMenuWnd::OnContextMenu(CWnd* pWnd, CPoint point){
     int iIdx=HitListTile(pntClient);
     if(iIdx<0 && !m_rcList.PtInRect(pntClient)) return;   // 程序区外右键：无菜单；区内空白：弹（删除禁用）
     CString sKey;                                 // 空白处/条目已失效=空键：「删除」禁用
+    CString sTarget;                              // v1.0.206：可定位本地目标（空=两项灰显）
     if(iIdx>=0){
         QT_APP_ITEM* pItem=g_theCatalog.Item(m_aView[iIdx]);
-        if(pItem) sKey=pItem->sKey;               // 动作前先留键（刷新/池变动会使 pItem 失效）
+        if(pItem){ sKey=pItem->sKey; sTarget=QtSmResolveTarget(pItem->sPath); }
     }
     HideTip();
     KillTimer(QT_SMMENU_TIP_TIMER);
@@ -751,6 +834,10 @@ void CStartMenuWnd::OnContextMenu(CWnd* pWnd, CPoint point){
         if(menu.CreatePopupMenu()){
             menu.AppendMenu(MF_STRING|(sKey.IsEmpty()?MF_GRAYED:(g_theCatalog.HasRecent(sKey)?MF_ENABLED:MF_GRAYED)),
                 QT_SM_CTX_DEL,QtLS(QT_TXT_SM_MENU_DEL));
+            menu.AppendMenu(MF_STRING|(sTarget.IsEmpty()?MF_GRAYED:MF_ENABLED),
+                QT_SM_CTX_OPENLOC,QtLS(QT_TXT_SM_MENU_OPENLOC));   // v1.0.206：与树/窗口列表同名项统一
+            menu.AppendMenu(MF_STRING|(sTarget.IsEmpty()?MF_GRAYED:MF_ENABLED),
+                QT_SM_CTX_COPYPATH,QtLS(QT_TXT_SM_MENU_COPYPATH));
             menu.AppendMenu(MF_SEPARATOR);
             menu.AppendMenu(MF_STRING,QT_SM_CTX_CLEAR,QtLS(QT_TXT_SM_MENU_CLEAR));
             iCmd=menu.TrackPopupMenu(TPM_RETURNCMD|TPM_RIGHTBUTTON|TPM_NONOTIFY,point.x,point.y,this);
@@ -768,6 +855,16 @@ void CStartMenuWnd::OnContextMenu(CWnd* pWnd, CPoint point){
             g_theCatalog.ClearRecent();
             RefreshView();
         }
+    }else if(iCmd==QT_SM_CTX_OPENLOC && !sTarget.IsEmpty()){   // v1.0.206：目录直开/文件 explorer /select 定位选中
+        UINT uAttr=::GetFileAttributes(sTarget);
+        if(uAttr!=INVALID_FILE_ATTRIBUTES && (uAttr&FILE_ATTRIBUTE_DIRECTORY)){
+            ::ShellExecute(GetSafeHwnd(),_T("open"),sTarget,NULL,NULL,SW_SHOWNORMAL);
+        }else{
+            ::ShellExecute(GetSafeHwnd(),_T("open"),_T("explorer.exe"),_T("/select,")+sTarget,NULL,SW_SHOWNORMAL);
+        }
+        QtEdgeBarLog(_T("SM-CTX openloc target=%s"),sTarget);   // QTL_log.flag 门控
+    }else if(iCmd==QT_SM_CTX_COPYPATH && !sTarget.IsEmpty()){  // v1.0.206：解析后完整目标路径入剪贴板
+        QtSmCopyTextToClipboard(GetSafeHwnd(),sTarget);
     }
 }
 

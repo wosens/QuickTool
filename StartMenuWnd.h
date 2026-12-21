@@ -62,6 +62,7 @@ public:
     BOOL EnsureCreated(CSysAreaWnd* a_pOwner, CRect a_rcSlot);   // 单例创建（仅首次；rcSlot=开始槽屏幕矩形，缺省定位锚）2026.11.03
     void Open(CRect a_rcSlot);              // 复用弹出：重新定位→复位状态→记前台→显示抢焦点→刷新数据 2026.11.03
     BOOL IsOpen() const { return GetSafeHwnd()!=NULL && ::IsWindowVisible(GetSafeHwnd()); }   // 开=窗体可见（单例收起后隐藏句柄仍在）2026.11.03
+    void RefreshData();                     // 池重建后现场刷新：当前搜索词重过滤+整窗重绘（OnCatalogRebuilt 首填分支调，v1.0.200）
     void CloseMenu();                       // 统一收起：tooltip/焦点归还→SaveRect→SW_HIDE（幂等；窗体保留复用）2026.11.03
     void DestroyMenuWindow();               // 进程收尾单点销毁（属主析构链调用，OnDestroy 落盘/清理在对象存活期走派生类消息映射）2026.11.03
     // ---- 键盘状态机（CSearchEdit 转发与窗体 OnKeyDown 共用）----

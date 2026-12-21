@@ -1,4 +1,4 @@
-﻿// ==================== Jump List「最近打开」读取/上报模块实现 v1.0.150 ====================
+﻿// ==================== Jump List「最近打开」读取/上报模块实现 v1.0.158 ====================
 // 纯 Win32 实现（不经预编译头，vcxproj 内 Per-File NotUsing），MFC 调用方仅经宽字符串接口交互。
 // 调用线程须已 CoInitialize（QuickTool 主线程由 AfxOleInit 初始化，满足）。
 
@@ -135,9 +135,15 @@ static BOOL QtJumpReadWholeFile(const std::wstring& a_sPath, std::vector<unsigne
     return bOk;
 }
 
-// 内存中一段 LNK（SHELTLINK）取目标路径（IShellLink + IPersistStream；COM 已初始化前提）
-static BOOL QtJumpLnkTargetFromBytes(const unsigned char* a_pData, unsigned int a_uLen, std::wstring& a_rsTarget) {
-    a_rsTarget.clear();
+// 内存中一段 LNK（SHELTLINK）解析入条目（IShellLink + IPersistStream；COM 已初始化前提）：
+// v1.0.158 除目标外还取启动参数与显示路径——启动器型自定义条目（AutoCode 插件框架类宿主
+// 经 ICustomDestinationList 写入的「目标=自身 exe、参数=--XXXProject="工程路径"」）任务栏
+// 显示与点击语义都在参数/描述上：显示路径=参数内首个引号路径（存在性校验）否则=目标，
+// sTarget=LNK 目标、sArgs=原始参数串（打开方据此 ShellExecute(sTarget, sArgs) 复刻任务栏点击）
+static BOOL QtJumpLnkParseBytes(const unsigned char* a_pData, unsigned int a_uLen, QT_JUMP_ITEM& a_rIt) {
+    a_rIt.sPath.clear();
+    a_rIt.sTarget.clear();
+    a_rIt.sArgs.clear();
     if (!a_pData || a_uLen < 0x4C) return FALSE;
     IShellLinkW* psl = NULL;
     if (FAILED(::CoCreateInstance(CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&psl))) || !psl) return FALSE;
@@ -149,17 +155,31 @@ static BOOL QtJumpLnkTargetFromBytes(const unsigned char* a_pData, unsigned int 
             if (SUCCEEDED(pps->Load(pstm))) {
                 wchar_t szPath[MAX_PATH * 2] = {0};
                 if (SUCCEEDED(psl->GetPath(szPath, MAX_PATH * 2, NULL, 0)) && szPath[0]) {
-                    a_rsTarget = szPath;
-                    bOk = TRUE;
+                    a_rIt.sTarget = szPath;
                 } else {
                     PIDLIST_ABSOLUTE pidl = NULL;        // 无本地路径串的 LNK 回退 IDList 解析
                     if (SUCCEEDED(psl->GetIDList(&pidl)) && pidl) {
-                        if (::SHGetPathFromIDListW(pidl, szPath) && szPath[0]) {
-                            a_rsTarget = szPath;
-                            bOk = TRUE;
-                        }
+                        if (::SHGetPathFromIDListW(pidl, szPath) && szPath[0]) a_rIt.sTarget = szPath;
                         ::ILFree(pidl);
                     }
+                }
+                if (!a_rIt.sTarget.empty()) {
+                    a_rIt.sPath = a_rIt.sTarget;         // 缺省显示=目标
+                    wchar_t szArgs[MAX_PATH * 4] = {0};
+                    if (SUCCEEDED(psl->GetArguments(szArgs, MAX_PATH * 4)) && szArgs[0]) {
+                        a_rIt.sArgs = szArgs;
+                        const wchar_t* pwszQ = wcschr(a_rIt.sArgs.c_str(), L'"');   // 参数内首个引号路径
+                        if (pwszQ) {
+                            const wchar_t* pwszQ2 = wcschr(pwszQ + 1, L'"');
+                            if (pwszQ2 && pwszQ2 > pwszQ + 1) {
+                                std::wstring sProj(pwszQ + 1, pwszQ2);
+                                if (::GetFileAttributesW(sProj.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                                    a_rIt.sPath = sProj; // 启动器型：显示=参数内存在的工程路径（任务栏同款）
+                                }
+                            }
+                        }
+                    }
+                    bOk = TRUE;
                 }
             }
             pstm->Release();
@@ -167,7 +187,7 @@ static BOOL QtJumpLnkTargetFromBytes(const unsigned char* a_pData, unsigned int 
         pps->Release();
     }
     psl->Release();
-    return bOk && !a_rsTarget.empty();
+    return bOk && !a_rIt.sPath.empty();
 }
 
 // AutomaticDestinations：复合文档 DestList 流解析（v1/v2/v3/v4 布局，含边界防御）
@@ -240,7 +260,7 @@ static BOOL QtJumpParseAutoDest(const std::wstring& a_sFile, std::vector<QT_JUMP
                         if (SUCCEEDED(pLnk->Seek(liZero, STREAM_SEEK_SET, NULL)) && SUCCEEDED(pLnk->Read(&aLnk[0], (ULONG)aLnk.size(), &uGot)) && uGot == aLnk.size()) {
                             QT_JUMP_ITEM it;
                             it.ftOpen = rgEl[0].mtime;           // 编号流修改时间≈打开时间
-                            if (QtJumpLnkTargetFromBytes(&aLnk[0], (unsigned int)aLnk.size(), it.sPath)) a_aItems.push_back(it);
+                            if (QtJumpLnkParseBytes(&aLnk[0], (unsigned int)aLnk.size(), it)) a_aItems.push_back(it);
                         }
                         pLnk->Release();
                     }
@@ -257,6 +277,11 @@ static BOOL QtJumpParseAutoDest(const std::wstring& a_sFile, std::vector<QT_JUMP
 }
 
 // CustomDestinations：原始顺序格式（头 12B + 分类 + 0xBABFFBAB 尾标；条目=16B CLSID+完整 LNK）
+// v1.0.158 条目定界改魔数扫描：旧实现按 LinkFlags@LNK+0x14 手工步进求 LNK 结尾，实测启动器型
+// 条目（Win11 ICustomDestinationList 序列化，IDList 内嵌属性存储块携带参数）步进中途 LinkInfo
+// 尺寸读飞、整文件解析成空（v1.0.157 的「解析为空」落盘即此）——现条目边界=下一处
+// 「CLSID(16B)+LNK 头尺寸 0x4C」魔数（条目起始三段式 CLSID+0x4C+CLSID 稳定出现）或 0xBABFFBAB
+// 尾标或文件尾，LNK 内容交 IShellLink COM 全解析（QtJumpLnkParseBytes）
 static BOOL QtJumpParseCustomDest(const std::wstring& a_sFile, std::vector<QT_JUMP_ITEM>& a_aItems) {
     std::vector<unsigned char> aData;
     if (!QtJumpReadWholeFile(a_sFile, aData) || aData.size() < 12) return FALSE;
@@ -265,7 +290,7 @@ static BOOL QtJumpParseCustomDest(const std::wstring& a_sFile, std::vector<QT_JU
     unsigned int uOff = 12;
     unsigned int uCats = *(const unsigned int*)(p + 4);
     if (uCats > 256) return FALSE;
-    unsigned char aLnkClsid[16] = {0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46};
+    static const unsigned char aLnkClsid[16] = {0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46};
     BOOL bOk = FALSE;
     for (unsigned int c = 0; c < uCats && uOff + 4 <= uSize; c++) {
         unsigned int uType = *(const unsigned int*)(p + uOff);
@@ -295,44 +320,21 @@ static BOOL QtJumpParseCustomDest(const std::wstring& a_sFile, std::vector<QT_JU
             break;                                           // 未知类型：结构失配，收手
         }
         if (uEntries > 256) break;
-        for (unsigned int k = 0; k < uEntries && uOff + 20 <= uSize; k++) {
-            if (memcmp(p + uOff, aLnkClsid, 16) != 0) { uOff = uSize; break; }   // 非 LNK 条目：放弃余下
-            uOff += 16;
-            // 手工步进 SHELTLINK 定长/变长段求 LNK 结尾（文件内 LNK 尺寸字段不可信）
-            unsigned int uBeg = uOff;
-            unsigned int uCur = uOff + 0x4C;
-            BOOL bWalk = FALSE;
-            if (uCur + 4 <= uSize) {
-                unsigned int uFlags = *(const unsigned int*)(p + uBeg + 0x14);
-                if (uFlags & 0x01) {                         // HasTargetIDList
-                    if (uCur + 2 > uSize) { uCur = uSize; }
-                    else { uCur += 2 + *(const unsigned short*)(p + uCur); }
-                }
-                if ((uFlags & 0x02) && uCur + 4 <= uSize) {  // HasLinkInfo
-                    uCur += 4 + *(const unsigned int*)(p + uCur);
-                }
-                static const unsigned int aStrFlags[5] = {0x02, 0x04, 0x08, 0x10, 0x20};   // 名字/相对路径/工作目录/参数/图标
-                for (int s = 0; s < 5 && uCur + 2 <= uSize; s++) {
-                    if (!(uFlags & aStrFlags[s])) continue;
-                    unsigned short uUnits = *(const unsigned short*)(p + uCur);
-                    uCur += 2 + uUnits * ((uFlags & 0x80) ? 2 : 1);   //IsUnicode 串宽差
-                }
-                while (uCur + 4 <= uSize) {                  // 附加数据块序列（0x00000000 终止）
-                    unsigned int uBlk = *(const unsigned int*)(p + uCur);
-                    if (uBlk < 4) { uCur += 4; break; }
-                    uCur += uBlk;
-                }
-                bWalk = (uCur > uBeg + 0x4C && uCur >= uOff && uCur <= uSize);
+        for (unsigned int k = 0; k < uEntries && uOff + 16 + 0x4C <= uSize; k++) {
+            if (memcmp(p + uOff, aLnkClsid, 16) != 0 || *(const unsigned int*)(p + uOff + 16) != 0x4C) break;   // 非条目（尾标/越界）：本分类止
+            // 条目尾=下一处「CLSID+0x4C」魔数或 0xBABFFBAB 尾标或文件尾（LNK 全长交 COM 解析）
+            unsigned int uEnd = uSize;
+            for (unsigned int j = uOff + 16 + 0x4C; j + 20 <= uSize; j++) {
+                if (memcmp(p + j, aLnkClsid, 16) == 0 && *(const unsigned int*)(p + j + 16) == 0x4C) { uEnd = j; break; }
+                if (*(const unsigned int*)(p + j) == 0xBABFFBABU) { uEnd = j; break; }
             }
-            if (bWalk) {
-                QT_JUMP_ITEM it;
-                it.sCategory = sCat;
-                if (QtJumpLnkTargetFromBytes(p + uBeg, uCur - uBeg, it.sPath)) {
-                    a_aItems.push_back(it);
-                    bOk = TRUE;
-                }
+            QT_JUMP_ITEM it;
+            it.sCategory = sCat;
+            if (QtJumpLnkParseBytes(p + uOff + 16, uEnd - (uOff + 16), it)) {
+                a_aItems.push_back(it);
+                bOk = TRUE;
             }
-            uOff = bWalk ? uCur : uSize;
+            uOff = uEnd;
         }
         if (uOff + 4 > uSize || *(const unsigned int*)(p + uOff) != 0xBABFFBABU) break;   // 尾标失配：止
         uOff += 4;
@@ -382,6 +384,113 @@ BOOL QtJumpReadByExePath(const std::wstring& a_sExe, std::vector<QT_JUMP_ITEM>& 
         }
     }
     return FALSE;
+}
+
+// ==================== v1.0.157 第④级「目录域相关回退」v1.0.158 已移除 ====================
+// v1.0.157 曾按「条目大量落在目标 exe 目录下」定位落盘文件（QtJumpReadByDomain），本机实测
+// 对 MPlatform_QT.exe 采纳了文件管理器类宿主的 1193 条全盘目录条目，与任务栏右键所显示的
+// 工程条目完全不符；v1.0.158 修复 CustomDestinations 解析缺陷后第①级即命中其真实落盘
+// （SunVision.MPlatform.<hash>.customDestinations-ms 的「最近工程」分类），另新增第③级半
+// 目标精确匹配（QtJumpReadByTargetExe）覆盖无显式 AppID 可读的启动器型宿主，域回退退场。
+
+// 原始字节预筛：文件字节流内是否存在 UTF-16LE 的目录串（原样/全大写/全小写三形态任一
+// 命中即可；条目落盘保留原始大小写，避免逐文件全解析）
+static bool QtJumpRawContainsUtf16(const std::wstring& a_sFile, const std::wstring& a_sNeedle) {
+    HANDLE hFile = ::CreateFileW(a_sFile.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        NULL, OPEN_EXISTING, 0, NULL);
+    if (hFile == INVALID_HANDLE_VALUE) return false;
+    bool bHit = false;
+    std::vector<std::wstring> aForms;
+    aForms.push_back(a_sNeedle);
+    std::wstring sUpper = QtJumpUpperStr(a_sNeedle);
+    if (sUpper != a_sNeedle) aForms.push_back(sUpper);
+    std::wstring sLower;
+    for (size_t i = 0; i < a_sNeedle.size(); i++) sLower += (wchar_t)QtJumpLowerCmp(a_sNeedle[i]);
+    if (sLower != a_sNeedle && sLower != sUpper) aForms.push_back(sLower);
+    const unsigned long long nMax = 4ull * 1024 * 1024;   // 单文件读入上限（最大落盘约 3MB，防异常膨胀）
+    DWORD dwGot = 0;
+    LARGE_INTEGER li = {0};
+    if (::GetFileSizeEx(hFile, &li) && li.QuadPart > 0 && (unsigned long long)li.QuadPart < nMax) {
+        std::vector<unsigned char> aBuf((size_t)li.QuadPart);
+        if (::ReadFile(hFile, &aBuf[0], (DWORD)aBuf.size(), &dwGot, NULL) && dwGot == aBuf.size()) {
+            for (size_t f = 0; f < aForms.size() && !bHit; f++) {
+                const std::wstring& sN = aForms[f];
+                if (sN.size() < 4) continue;
+                const unsigned char* pN = (const unsigned char*)sN.c_str();
+                size_t nBytes = sN.size() * sizeof(wchar_t);
+                for (size_t i = 0; i + nBytes <= aBuf.size(); i += 2) {   // UTF-16LE 对齐步进
+                    if (aBuf[i] == pN[0] && aBuf[i + 1] == pN[1]) {
+                        size_t k = 1;
+                        for (; k < nBytes; k++) { if (aBuf[i + k] != pN[k]) break; }
+                        if (k == nBytes) { bHit = true; break; }
+                    }
+                }
+            }
+        }
+    }
+    ::CloseHandle(hFile);
+    return bHit;
+}
+
+// v1.0.158 第③级半：目标精确匹配回退——「条目 LNK 目标==目标 exe」条目最多的落盘文件即该宿主的
+// 自定义跳表（启动器型条目目标=自身 exe+工程参数，与任务栏右键所显示条目同文件同集合）。
+// 修改时间倒序限量扫描+原始字节 UTF-16 预筛 exe 全路径串（命中才全解析），≥1 条目标命中才采纳
+BOOL QtJumpReadByTargetExe(const std::wstring& a_sExe, std::vector<QT_JUMP_ITEM>& a_aItems) {
+    a_aItems.clear();
+    if (a_sExe.size() < 4) return FALSE;
+    wchar_t szAppData[MAX_PATH] = {0};
+    if (::GetEnvironmentVariableW(L"APPDATA", szAppData, MAX_PATH) <= 0) return FALSE;
+    struct QT_CAND { std::wstring sFile; BOOL bAuto; FILETIME ft; };
+    std::vector<QT_CAND> aCands;
+    for (int k = 0; k < 2; k++) {
+        std::wstring sDirScan = std::wstring(szAppData) + (k == 0 ? L"\\Microsoft\\Windows\\Recent\\AutomaticDestinations"
+                                                                   : L"\\Microsoft\\Windows\\Recent\\CustomDestinations");
+        WIN32_FIND_DATAW wfd;
+        HANDLE hFind = ::FindFirstFileW((sDirScan + L"\\*Destinations-ms").c_str(), &wfd);
+        if (hFind == INVALID_HANDLE_VALUE) continue;
+        do {
+            if (wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            QT_CAND c;
+            c.sFile = sDirScan + L"\\" + wfd.cFileName;
+            c.bAuto = (k == 0);
+            c.ft = wfd.ftLastWriteTime;
+            aCands.push_back(c);
+        } while (::FindNextFileW(hFind, &wfd));
+        ::FindClose(hFind);
+    }
+    if (aCands.empty()) return FALSE;
+    std::stable_sort(aCands.begin(), aCands.end(),
+        [](const QT_CAND& a, const QT_CAND& b) { return ::CompareFileTime(&a.ft, &b.ft) > 0; });
+    const int iMaxScan = 80;                             // 扫描上限（同第④级：时间倒序截断防长尾拖慢）
+    if ((int)aCands.size() > iMaxScan) aCands.resize(iMaxScan);
+    int iBest = -1, iBestHits = 0;
+    std::vector<QT_JUMP_ITEM> aBest;
+    int iScanned = 0;
+    for (size_t i = 0; i < aCands.size() && iScanned < iMaxScan; i++) {
+        if (!QtJumpRawContainsUtf16(aCands[i].sFile, a_sExe)) continue;   // 字节预筛：不含该 exe 串直接淘汰
+        iScanned++;
+        std::vector<QT_JUMP_ITEM> aItems;
+        BOOL bParsed = aCands[i].bAuto ? QtJumpParseAutoDest(aCands[i].sFile, aItems)
+                                       : QtJumpParseCustomDest(aCands[i].sFile, aItems);
+        if (!bParsed) continue;
+        int iHits = 0;
+        for (size_t j = 0; j < aItems.size(); j++) {
+            if (aItems[j].sTarget.size() == a_sExe.size() &&
+                QtJumpIEqual(aItems[j].sTarget.c_str(), a_sExe.c_str(), a_sExe.size())) iHits++;
+        }
+        if (iHits >= 1 && iHits > iBestHits) {           // 取目标命中最多者（并列取时间新者）
+            iBestHits = iHits;
+            iBest = (int)i;
+            aBest = aItems;
+        }
+    }
+    if (iBest < 0) return FALSE;
+    a_aItems = aBest;
+    std::stable_sort(a_aItems.begin(), a_aItems.end(),
+        [](const QT_JUMP_ITEM& a, const QT_JUMP_ITEM& b) {
+            return ::CompareFileTime(&a.ftOpen, &b.ftOpen) > 0;
+        });
+    return TRUE;
 }
 
 BOOL QtJumpGetWindowAppId(HWND a_hWnd, std::wstring& a_rsAppId) {
@@ -549,6 +658,7 @@ BOOL QtJumpReadByProcess(HWND a_hMain, const std::wstring& a_sExeFallback, std::
         std::wstring sLnkAppId;                              // 显式 AppID 应用（主窗属性读不到）：快捷方式反查
         if (QtJumpResolveAppIdByShortcut(a_sExeFallback, sLnkAppId) && QtJumpReadByAppId(sLnkAppId, a_aItems)) return TRUE;
         if (QtJumpReadByExePath(a_sExeFallback, a_aItems)) return TRUE;   // 隐式 AppID 应用：路径哈希多候选
+        if (QtJumpReadByTargetExe(a_sExeFallback, a_aItems)) return TRUE; // v1.0.158 第③级半：目标精确匹配（启动器型自定义分类宿主）
     }
     if (!sAppId.empty()) return QtJumpReadByAppId(sAppId, a_aItems);   // 窗口 AppID 在但无记录：空结果
     return FALSE;

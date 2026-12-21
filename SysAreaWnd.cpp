@@ -1,6 +1,10 @@
 ﻿#include "stdafx.h"
 #include "SysAreaWnd.h"
 #include "QuickToolDlg.h"
+#include "QtLunar.h"        // 农历/节气/历史事件静态表与 QtCalDayTipText（日格 Tooltip 数据源，v1.0.172）
+#include "ScheduleMgr.h"     // 日程数据层 g_theSched（月历日格右键菜单/编辑窗，v1.0.174）
+#include "ScheduleDlg.h"     // 日程编辑窗 CQtScheduleDlg（v1.0.174）
+#include "SchedMgrDlg.h"     // 日程管理窗 CQtSchedMgrDlg/删除三选一窗（v1.0.178）
 
 // ==================== 主窗底部系统区带（FR-5）2026.10.30 ====================
 // 左段：系统托盘镜像（跨进程只读 explorer 的 ToolbarWindow32，x64 专属）；
@@ -14,6 +18,9 @@
 #define QT_SYSAREA_SWEEP_MS    300   // 单次 Sweep 跨进程封送时间预算（防 explorer 挂起时逐消息 500ms 超时累积拖死 UI 线程）
 #define QT_TRAY_ELEVATE_BEATS  5    // 托盘消息 UIPI 连拒 Sweep 次数阈值（OnHostTick 每 5 拍一次 Sweep ≈1s，5 次 ≈5s）2026.11.09
 static int s_iTrayDeniedBeats = 0;   // 托盘消息 UIPI 连拒拍计数（枚举通即归零）2026.11.09
+#ifndef NIN_SELECT
+#define NIN_SELECT (WM_USER+0)   // NOTIFYICON_VERSION_4 选择事件（shellapi.h 已定义则空操作）v1.0.184
+#endif
 #define QT_VOLFLY_W            56    // 音量弹出窗宽（px，任务2）
 #define QT_VOLFLY_H           168    // 音量弹出窗高（px，任务2）
 #define QT_VOLFLY_POLL_MS     100    // 音量弹出窗自关闭轮询周期（外部按下即收，任务2）
@@ -24,10 +31,23 @@ static int s_iTrayDeniedBeats = 0;   // 托盘消息 UIPI 连拒拍计数（枚�
 #define QT_WLANFLY_PAD          6    // 列表上下留白（px）
 #define QT_WLANFLY_POLL_MS    100    // 热点列表自关闭轮询周期（与音量窗同口径，任务4）
 #define QT_WLANFLY_TIMER        2    // 轮询定时器 id（窗内局部号段，避开音量窗的 1）
-#define QT_CALFLY_W            248   // 月历浮窗宽（左右 12px 留白+7×32 日格，v1.0.90）
-#define QT_CALFLY_H            288   // 月历浮窗高（头部 36+星期列头 24+6×32 日格+底栏 36）
+#define QT_CALFLY_W            340   // 月历浮窗宽（左右 12px 留白+7×44 日格；v1.0.182 32→44 双行化）
+#define QT_CALFLY_H            496   // 月历浮窗高（头部 36+星期列头 24+6×44 日格+底栏 36）
+#define QT_CALFLY_CELL          44   // 单枚日格边长 px（v1.0.182 双行化 32→44；宽=12*2+7×44=332<340 留右衬）
 #define QT_CALFLY_POLL_MS      100   // 月历自关闭轮询周期（与音量/热点窗同口径）
 #define QT_CALFLY_TIMER          3   // 轮询定时器 id（窗内局部号段，避开音量 1/热点 2）
+#define QT_CALFLY_TIP_DELAY_MS 400   // 日格 Tooltip 悬停显示延迟（v1.0.172）
+#define QT_CALFLY_TIP_TIMER      4   // 日格 Tooltip 延迟定时器 id（窗内局部号段，避开 1/2/3）
+#define QT_CALFLY_TIP_MAX_W     320   // 日格 Tooltip 最大文本宽（px，超出按词换行）
+#define QT_SYSAREA_TIP_TIMER     11   // 开始槽 Tooltip 悬停延迟定时器 id（v1.0.193；本窗自身无其它定时器，与子窗 1/2/3/4 按 HWND 分域不冲突）
+#define QT_SYSAREA_TRAYTIP_TIMER 12   // 托盘图标 Tooltip 悬停延迟定时器 id（v1.0.199；同上号段顺延，与开始槽互斥——光标同一时刻只在一处）
+#define QT_SYSAREA_OVFYIELD_TIMER 13   // 折叠托盘面板现身即让位快轮询定时器 id（v1.0.203；同上号段顺延）
+#define QT_SYSAREA_OVFYIELD_POLL_MS 15 // 轮询周期：面板一可见即沉主窗到其下，不等 200ms 维护拍（点击到面板现身期间可能跨拍）
+#define QT_SYSAREA_OVFYIELD_MAX_MS 800 // chevron 转发后面板迟迟不现身（断链/UIPI 拒/本次点击为收起）即停轮询
+#define QT_SYSAREA_TIP_DELAY_MS 400   // 开始槽/托盘图标 Tooltip 悬停稳定延迟（与月历日格 400ms 同口径）
+#define QT_SYSAREA_HOVER_PX    20    // 槽图标悬停底边长（px：16px 图标外扩 2px 居中，位间距 18 内不压邻位图标）v1.0.197
+#define QT_TRAY_ROW_GAP          2   // 两行镜像带行距（px：上行 16px 图标底→下行图标顶）v1.0.198
+#define QT_TRAY_BOTTOM_BAND      6   // 底部放行带高（px：OnNcHitTest 底 6px=HTTRANSPARENT 放行主窗 HTBOTTOM 缩放；两行块须容在其上）v1.0.198
 
 #ifdef _WIN64
 #include <mmdeviceapi.h>      // IMMDeviceEnumerator 枚举缺省音频端点（任务2；COM 已由 AfxOleInit）
@@ -51,6 +71,12 @@ static COLORREF QtSysAreaGlyphColor(){
     return (g_eQtTheme==QT_THEME_DARK)?RGB(200,205,218):RGB(70,74,86);
 }
 
+// 槽位悬停底色（随主题，v1.0.197）：托盘镜像/溢出钮/系统三联/时钟悬停高亮共用。色值与
+// DrawStartGlyph 开始槽 Hover 底同值（开始槽三态为既有代码不并线）——两处同步调整
+static COLORREF QtSysAreaHoverColor(){
+    return (g_eQtTheme==QT_THEME_DARK)?RGB(58,63,80):RGB(229,236,245);
+}
+
 BEGIN_MESSAGE_MAP(CSysAreaWnd, CWnd)
     ON_WM_PAINT()
     ON_WM_ERASEBKGND()
@@ -63,6 +89,7 @@ BEGIN_MESSAGE_MAP(CSysAreaWnd, CWnd)
     ON_WM_RBUTTONUP()
     ON_WM_MOUSEMOVE()
     ON_WM_MOUSELEAVE()
+    ON_WM_TIMER()
 END_MESSAGE_MAP()
 
 CSysAreaWnd::CSysAreaWnd(){
@@ -71,6 +98,14 @@ CSysAreaWnd::CSysAreaWnd(){
     m_iRsvW=QT_SYSAREA_ICON_RSV;
     m_bStartHover=FALSE;                 // 开始槽三态（v1.0.93）
     m_bStartPressed=FALSE;
+    m_bStartTipShown=FALSE;              // 开始槽 Tooltip（v1.0.193）
+    m_bTrayTipShown=FALSE;               // 托盘图标 Tooltip（v1.0.199）
+    m_iHover=QT_HIT_NONE;                // 槽位悬停目标码（v1.0.197）
+    m_dwOverflowYieldTick=0;            // 溢出钮转发时刻（v1.0.203，公共区：OnTimer 在公共区引用）
+    ZeroMemory(&m_tiStart,sizeof(m_tiStart));
+    ZeroMemory(m_szStartTip,sizeof(m_szStartTip));
+    ZeroMemory(&m_tiTray,sizeof(m_tiTray));    // 托盘图标 Tooltip（v1.0.199）
+    ZeroMemory(m_szTrayTip,sizeof(m_szTrayTip));
     m_iDpiSys=96;                        // Create 时按主屏实际值刷新
 #ifdef _WIN64
     m_hTrayToolbar=NULL;
@@ -98,6 +133,32 @@ BOOL CSysAreaWnd::Create(CQuickToolDlg* a_pOwner){
     if(bOk){
         CClientDC dc(this);               // 主屏 DPI 缓存一次（与主窗 m_iSysAreaH 同口径；开始槽/徽标点制尺寸用）
         m_iDpiSys=dc.GetDeviceCaps(LOGPIXELSY);
+        // 开始槽 tracking tooltip（v1.0.193，仿 CStartMenuWnd 先例：tracking 直显+固定缓冲
+        // 防悬空指针；TTF_TRANSPARENT 使 tooltip 本身不吃鼠标，悬停态不中断）
+        if(m_tipStart.Create(this,TTS_ALWAYSTIP|TTS_NOPREFIX)){
+            ZeroMemory(&m_tiStart,sizeof(m_tiStart));
+            m_tiStart.cbSize=sizeof(m_tiStart);
+            m_tiStart.uFlags=TTF_ABSOLUTE|TTF_TRACK|TTF_TRANSPARENT;
+            m_tiStart.hwnd=m_hWnd;
+            m_tiStart.uId=1;
+            m_tiStart.lpszText=m_szStartTip;
+            m_tipStart.SendMessage(TTM_ADDTOOL,0,(LPARAM)&m_tiStart);
+            m_tipStart.SetMaxTipWidth(200);
+            m_tipStart.Activate(TRUE);
+        }
+        // 托盘图标 tracking tooltip（v1.0.199，同开始槽先例；独立 tooltip 窗防两处文本互踩；
+        // MaxTipWidth 300 容多行提示原文（如网络「SSID⏎Internet 访问」）按 \n 换行）
+        if(m_tipTray.Create(this,TTS_ALWAYSTIP|TTS_NOPREFIX)){
+            ZeroMemory(&m_tiTray,sizeof(m_tiTray));
+            m_tiTray.cbSize=sizeof(m_tiTray);
+            m_tiTray.uFlags=TTF_ABSOLUTE|TTF_TRACK|TTF_TRANSPARENT;
+            m_tiTray.hwnd=m_hWnd;
+            m_tiTray.uId=2;
+            m_tiTray.lpszText=m_szTrayTip;
+            m_tipTray.SendMessage(TTM_ADDTOOL,0,(LPARAM)&m_tiTray);
+            m_tipTray.SetMaxTipWidth(300);
+            m_tipTray.Activate(TRUE);
+        }
     }
     return bOk;
 }
@@ -211,23 +272,38 @@ void CSysAreaWnd::OnPaint(){
     int iCap=0,iChevX=-1,iPowX=-1,iNetX=-1,iVolX=-1;
     CalcLayout(iCap,iChevX,iPowX,iNetX,iVolX);
     int iYIcon=(rc.Height()-16)/2;
-    // 左段：托盘镜像图标带（16px、序=枚举序；超带宽截断省略，Q9——界线=CalcLayout 同源）
+    // 左段：托盘镜像图标带（16px、序=枚举序）。v1.0.198：图标数超单行容量且带高容得下
+    // →自动分两行（行主序：上行填满转下行，两行块在底部 6px 放行带之上竖直居中）；
+    // 两行总容量仍超才截断省略（Q9 沿用）——界线=CalcLayout/TrayRows 同源
+    int iRows=TrayRows();
+    int iCapRow=TrayRowCapacity();
     int iCount=(int)m_aTray.GetSize();
-    if(iCount>iCap) iCount=iCap;
+    int iCapTotal=iRows*iCapRow;
+    if(iCount>iCapTotal) iCount=iCapTotal;
     for(int i=0;i<iCount;i++){
-        int iX=MirrorBandX0()+i*QT_SYSAREA_ICON_W;   // 镜像带左界=开始槽右缘+8（三处同源，评审 M-1 收口）
-        if(m_aTray[i].hIconOwn)
-            ::DrawIconEx(dc.GetSafeHdc(),iX,iYIcon,m_aTray[i].hIconOwn,16,16,0,NULL,DI_NORMAL);
+        int iX=0,iY=0;
+        TrayCellPos(i,iX,iY);                          // 行主序几何同源（v1.0.198 两行）
+        if(m_aTray[i].hIconOwn){
+            if(m_iHover==QT_HIT_TRAY+i) DrawHoverBg(&dc,TrayCellRect(iX,iY));   // 悬停目标=本位图标：先铺悬停底（v1.0.197）
+            ::DrawIconEx(dc.GetSafeHdc(),iX,iY,m_aTray[i].hIconOwn,16,16,0,NULL,DI_NORMAL);
+        }
     }
     // 右段系统三联（任务4：在场才画，图标取自真实托盘枚举——状态随系统同步更新）
-    if(iPowX>=0 && m_itmPower.hIconOwn)
+    if(iPowX>=0 && m_itmPower.hIconOwn){
+        if(m_iHover==QT_HIT_POWER) DrawHoverBg(&dc,TrayCellRect(iPowX,iYIcon));     // 悬停底（v1.0.197；v1.0.198 y 参）
         ::DrawIconEx(dc.GetSafeHdc(),iPowX,iYIcon,m_itmPower.hIconOwn,16,16,0,NULL,DI_NORMAL);
-    if(iNetX>=0 && m_itmNet.hIconOwn)
+    }
+    if(iNetX>=0 && m_itmNet.hIconOwn){
+        if(m_iHover==QT_HIT_NETWORK) DrawHoverBg(&dc,TrayCellRect(iNetX,iYIcon));
         ::DrawIconEx(dc.GetSafeHdc(),iNetX,iYIcon,m_itmNet.hIconOwn,16,16,0,NULL,DI_NORMAL);
-    if(iVolX>=0 && m_itmVol.hIconOwn)
+    }
+    if(iVolX>=0 && m_itmVol.hIconOwn){
+        if(m_iHover==QT_HIT_VOLUME) DrawHoverBg(&dc,TrayCellRect(iVolX,iYIcon));
         ::DrawIconEx(dc.GetSafeHdc(),iVolX,iYIcon,m_itmVol.hIconOwn,16,16,0,NULL,DI_NORMAL);
+    }
     // 溢出展开钮：向下箭头（任务4 用户点名向下；实心小三角，色随主题，描边同色即无边痕）
     if(iChevX>=0){
+        if(m_iHover==QT_HIT_CHEVRON) DrawHoverBg(&dc,TrayCellRect(iChevX,iYIcon));  // 悬停底（v1.0.197）
         COLORREF crArrow=QtSysAreaGlyphColor();
         CPen penArrow(PS_SOLID,1,crArrow);
         CBrush brArrow(crArrow);
@@ -246,6 +322,7 @@ void CSysAreaWnd::OnPaint(){
     // 右段：两行时钟右对齐（上=短日期、下=星期+时间；文字色随主题；底色已由本函数开头整客户区铺满）。
     // 色值须与 QuickToolDlg.cpp 的 g_aQtColors 暗主题 crTreeText 同步调整（同 QtSysAreaBkColor 注释锚定）
     if(m_sClockLast.IsEmpty()) return;
+    if(m_iHover==QT_HIT_CLOCK) DrawHoverBg(&dc,HoverRect(QT_HIT_CLOCK));   // 时钟区悬停底（v1.0.197：时钟区全高圆角条，同开始槽口径）
     CFont* pOld=dc.SelectObject(&m_ftClock);
     dc.SetBkMode(TRANSPARENT);
     dc.SetTextColor((g_eQtTheme==QT_THEME_DARK)?RGB(222,226,234):RGB(0,0,0));
@@ -311,7 +388,7 @@ static void QtTrayRaiseElevateRequest(LPCTSTR a_szSrc) {
 // 都不过=该图标回调缺失（hOwner 置 NULL 留坐标兜底）。
 // 候选偏移（x64）：A=裸块 hWnd@0/uID@8/uMsg@12/hIcon@24（19044 实测主布局）；
 // B=NOTIFYICONDATAW 含 cbSize 前缀 hWnd@8/uID@16/uMsg@24/hIcon@32
-static BOOL QtParseTrayData(const BYTE* a_pby,HWND& a_rhOwner,UINT& a_ruID,UINT& a_ruMsg,HICON& a_rhIcon){
+static BOOL QtParseTrayData(const BYTE* a_pby,HWND& a_rhOwner,UINT& a_ruID,UINT& a_ruMsg,HICON& a_rhIcon,UINT& a_ruVersion){
     struct QT_CAND { int offWnd,offID,offMsg,offIcon; };
     static const QT_CAND aCand[2]={ {0,8,12,24}, {8,16,24,32} };
     for(int c=0;c<2;c++){
@@ -321,11 +398,34 @@ static BOOL QtParseTrayData(const BYTE* a_pby,HWND& a_rhOwner,UINT& a_ruID,UINT&
         HICON hIco=(HICON)*(DWORD_PTR*)(a_pby+aCand[c].offIcon);
         if(::IsWindow(hWnd) && uMsg>=0x400 && uMsg<=0xFFFF){
             a_rhOwner=hWnd; a_ruID=uID; a_ruMsg=uMsg; a_rhIcon=hIco;
+            a_ruVersion=*(UINT*)(a_pby+aCand[c].offMsg+8);   // uVersion 紧随 uCallbackMessage（本机实测 2026-12-09：tao/老式=0、Qt/explorer=4）
             return TRUE;
         }
     }
-    a_rhOwner=NULL; a_ruID=0; a_ruMsg=0; a_rhIcon=NULL;
+    a_rhOwner=NULL; a_ruID=0; a_ruMsg=0; a_rhIcon=NULL; a_ruVersion=0;
     return FALSE;
+}
+
+// 托盘条目 Tooltip 跨进程读（v1.0.199）：TBBUTTON.iString=任务栏按钮文本指针（explorer 地址
+// 空间），指向系统托盘悬停提示原文——2026-12-10 探针实证逐字同源（微信=「微信」/扬声器=
+// 「扬声器: 50%」/电源=「电量充满需要 31 分钟」，dwData 块 +0x238 szTip 为同文副本，取
+// iString 免整块二次读）；逐级缩量读（256→64B）防字符串实际分配小于整读时整读被拒。
+// a_rszTip 调用方保证 ≥129 字符容量；空文本/指针非法=空串（ShowTrayTip 不弹）
+static void QtReadTrayTip(HANDLE a_hProc,DWORD_PTR a_dwStr,TCHAR* a_rszTip){
+    a_rszTip[0]=_T('\0');
+    if(a_dwStr<=0x10000) return;                     // 0/小值=无文本（防御 LPSTR_TEXTCALLBACK(-1) 亦在此被滤）
+    BYTE byBuf[256];
+    for(int cb=256;cb>=64;cb-=64){
+        SIZE_T cbRead=0;
+        if(::ReadProcessMemory(a_hProc,(LPCVOID)a_dwStr,byBuf,cb,&cbRead) && cbRead==(SIZE_T)cb){
+            int cch=cb/(int)sizeof(WCHAR);
+            const WCHAR* pwsz=(const WCHAR*)byBuf;
+            int i=0;
+            for(;i<cch && i<128 && pwsz[i];i++) a_rszTip[i]=(TCHAR)pwsz[i];   // Unicode 构建 TCHAR=WCHAR 直拷
+            a_rszTip[i]=_T('\0');
+            return;
+        }
+    }
 }
 
 // 托盘条目归类（任务4 2026.10.31，19044 实测判据）：
@@ -350,9 +450,11 @@ static int QtClassifyTrayItem(HWND a_hOwner,DWORD a_dwTrayPid){
 
 // 两托盘条目同源比对（变更检测：三键一致视为未变，图标句柄零抖动）。
 // 自有拷贝在场性也须一致（2026.10.31 实测：某拍 CopyIcon 失败→hIconOwn=NULL 落槽后
-// 三键一直相同→bSame 永真→槽位永远空画不自愈；键同而拷贝缺失=非同，下拍重拷）
+// 三键一直相同→bSame 永真→槽位永远空画不自愈；键同而拷贝缺失=非同，下拍重拷）。
+// szTip 也须一致（v1.0.199：电源/扬声器等动态提示文本变化→集合刷新→Tooltip 跟随更新）
 static BOOL QtSameTrayItem(const QT_TRAY_ITEM& a_itmA,const QT_TRAY_ITEM& a_itmB){
     if(a_itmA.hOwner!=a_itmB.hOwner || a_itmA.uID!=a_itmB.uID || a_itmA.hIconSrc!=a_itmB.hIconSrc) return FALSE;
+    if(_tcscmp(a_itmA.szTip,a_itmB.szTip)!=0) return FALSE;   // v1.0.199
     return (a_itmA.hIconOwn!=NULL)==(a_itmB.hIconOwn!=NULL);   // 拷贝在场性一致才视为未变
 }
 
@@ -462,23 +564,82 @@ void CSysAreaWnd::CalcLayout(int& a_riCap,int& a_riChevX,int& a_riPowX,int& a_ri
     a_riCap=(iAvail<0)?0:iAvail/QT_SYSAREA_ICON_W+1;
 }
 
-// 镜像带可绘制容量（绘制/命中/枚举三处同源界线的便捷入口）
-int CSysAreaWnd::TrayCapacity() const {
-    if(GetSafeHwnd()==NULL) return 0;
+// 镜像带单行容量（v1.0.198：CalcLayout 同源，换行不改行宽——带宽由溢出钮/首个在场槽左界定）
+int CSysAreaWnd::TrayRowCapacity() const {
     int iCap=0,iChevX,iPowX,iNetX,iVolX;
     CalcLayout(iCap,iChevX,iPowX,iNetX,iVolX);
     return iCap;
 }
 
-// 客户点→镜像图标命中序（序=绘制序；命中判定按 16px 图标带，界线与绘制同源）
+// 镜像带行数上限（v1.0.198）：底部 QT_TRAY_BOTTOM_BAND(6px) 放行带之上容得下 2×16+行距2
+// =34px → 2 行，否则 1（极小带高回退单行截断，Q9 语义不破）
+int CSysAreaWnd::TrayRowMax() const {
+    CRect rc;
+    GetClientRect(&rc);
+    return (rc.Height()-QT_TRAY_BOTTOM_BAND>=2*16+QT_TRAY_ROW_GAP)?2:1;
+}
+
+// 镜像带当前行数（v1.0.198）：图标数超单行容量且带高容得下=2（自动换行），否则 1
+int CSysAreaWnd::TrayRows() const {
+    int iCapRow=TrayRowCapacity();
+    if(iCapRow<=0) return 1;                        // 防御：容量 0 不换行（截断语义沿用）
+    if((int)m_aTray.GetSize()>iCapRow && TrayRowMax()>=2) return 2;
+    return 1;
+}
+
+// 镜像带可绘制总容量（绘制/命中/枚举三处同源界线的便捷入口；v1.0.198=行数上限×单行容量）
+int CSysAreaWnd::TrayCapacity() const {
+    if(GetSafeHwnd()==NULL) return 0;
+    return TrayRowMax()*TrayRowCapacity();
+}
+
+// 镜像序→图标左上（v1.0.198 两行，行主序：上行填满转下行；绘制/命中/悬停三处同源）。
+// 单行=v1.0.197 既有几何（整高竖直居中，回归零扰动）；两行块=2×16+2 在底部 6px 放行带
+// 之上竖直居中（行距 2px），OnPaint 的「两行块…竖直居中」注释与本函数同源
+void CSysAreaWnd::TrayCellPos(int a_iIdx,int& a_riX,int& a_riY) const {
+    CRect rc;
+    GetClientRect(&rc);
+    int iCapRow=TrayRowCapacity();
+    if(iCapRow<1) iCapRow=1;
+    int iRow=a_iIdx/iCapRow;
+    int iCol=a_iIdx%iCapRow;
+    a_riX=MirrorBandX0()+iCol*QT_SYSAREA_ICON_W;
+    if(iRow==0 && TrayRows()==1){
+        a_riY=(rc.Height()-16)/2;                   // 单行：v1.0.197 几何沿用
+        return;
+    }
+    int iTop=(rc.Height()-QT_TRAY_BOTTOM_BAND-(2*16+QT_TRAY_ROW_GAP))/2;   // 两行块竖直居中
+    if(iTop<0) iTop=0;
+    a_riY=iTop+iRow*(16+QT_TRAY_ROW_GAP);
+}
+
+// 客户点→镜像图标命中序（序=绘制序；两行模式 y 须落在行图标带内，行间 2px 间隙不命中；
+// 界线与 TrayCellPos/OnPaint 同源）
 int CSysAreaWnd::HitTrayItem(CPoint a_pnt){
     CRect rc;
     GetClientRect(&rc);
     int iX0=MirrorBandX0();                       // 与绘制/容量同源左界（开始槽右缘+8）
     if(a_pnt.x<iX0 || a_pnt.y<0 || a_pnt.y>=rc.Height()) return -1;
-    int iIdx=(a_pnt.x-iX0)/QT_SYSAREA_ICON_W;
+    int iCapRow=TrayRowCapacity();
+    if(iCapRow<1) return -1;
+    int iCol=(a_pnt.x-iX0)/QT_SYSAREA_ICON_W;
     int iOff=(a_pnt.x-iX0)%QT_SYSAREA_ICON_W;
-    if(iOff>=16 || iIdx<0 || iIdx>=(int)m_aTray.GetSize() || iIdx>=TrayCapacity()) return -1;
+    if(iOff>=16 || iCol<0 || iCol>=iCapRow) return -1;
+    int iRow;
+    if(TrayRows()==1){
+        int iY=(rc.Height()-16)/2;                // 单行图标带（v1.0.197 同界）
+        if(a_pnt.y<iY || a_pnt.y>=iY+16) return -1;
+        iRow=0;
+    }else{
+        int iTop=(rc.Height()-QT_TRAY_BOTTOM_BAND-(2*16+QT_TRAY_ROW_GAP))/2;
+        if(iTop<0) iTop=0;
+        int iRel=a_pnt.y-iTop;
+        if(iRel<0 || iRel>=2*16+QT_TRAY_ROW_GAP) return -1;
+        iRow=iRel/(16+QT_TRAY_ROW_GAP);
+        if(iRow>1 || (iRel%(16+QT_TRAY_ROW_GAP))>=16) return -1;   // 行间 2px 间隙不命中
+    }
+    int iIdx=iRow*iCapRow+iCol;
+    if(iIdx<0 || iIdx>=(int)m_aTray.GetSize() || iIdx>=TrayCapacity()) return -1;
     if(!m_aTray[iIdx].hIconOwn) return -1;   // 未绘制槽位（解析失败/CopyIcon 失败）不可见即不命中不转发——可见才可点（迭代 1 评审 minor）
     return iIdx;
 }
@@ -497,23 +658,173 @@ int CSysAreaWnd::HitSpecial(CPoint a_pnt){
     return QT_HIT_NONE;
 }
 
-// 单条目点击转发（镜像带/系统三联共用，FR-5.3）：主路径=回调三元组 PostMessage
-//（Shell_NotifyIcon 回调契约 wParam=uID、lParam=鼠标消息；单击=WM_LBUTTONDOWN+
-// WM_LBUTTONUP 两连发、双击=DBLCLK、右键=WM_RBUTTONUP）；hOwner 无效/uMsg 缺→按
-// rcBtn 中心换算坐标向 ToolbarWindow32 PostMessage 鼠标消息兜底；仍无→忽略本次。
-// 全部 PostMessage 不等待
+// 槽图标悬停底框（v1.0.197；v1.0.198 增 y 参适配两行）：a_iX/a_iY=图标左上，
+// 框=以图标中心为心的 QT_SYSAREA_HOVER_PX 见方；20px 框恰占满「前一枚右缘→后一枚左缘」
+// 不压相邻图标（绘制/HoverRect 同源）
+CRect CSysAreaWnd::TrayCellRect(int a_iX,int a_iY) const {
+    return CRect(a_iX+8-QT_SYSAREA_HOVER_PX/2,a_iY+8-QT_SYSAREA_HOVER_PX/2,
+                 a_iX+8+QT_SYSAREA_HOVER_PX/2,a_iY+8+QT_SYSAREA_HOVER_PX/2);
+}
+
+// 单条目点击转发（镜像带/系统三联共用，FR-5.3）。全部 PostMessage 不等待。v1.0.188 主路径改合成鼠标消息直发宿主 ToolbarWindow32 按钮
+// 矩形中心：explorer 按图标注册契约原生派发，与真托盘点击完全同路——根因=微信（Qt
+// 5.15 托盘 Qt51514WxTrayIconMessageWindowClass，兼容双契约解析器）对 v1.0.184 的老式
+// 契约+v4 序列双发各触发一次激活（UP 与 NIN_SELECT 同至），主窗 UI 重建重入致
+// Weixin.dll 渲染路径空指针写崩溃（三份 crashinfo 转储 0xC0000005 同址实证）；直发
+// 回调三元组（老式契约+v4 收尾序列，见下）降为 explorer 断链兜底。v1.0.190：右键改直发
+// 双契约收尾事件（老式 RBUTTONUP + v4 WM_CONTEXTMENU，不发原始 DOWN/UP 防双触发，坐标
+// =按钮矩形屏坐标）——explorer 原生派发对部分 Chromium 托盘（微信）不可靠致右键无菜单；
+// 同时右键后 AllowSetForegroundWindow+SetForegroundWindow 前台让渡（KB135788）保菜单不被本窗遮挡且可正常关闭
 void CSysAreaWnd::ForwardItemClick(const QT_TRAY_ITEM& a_itm,UINT a_uMouseMsg,BOOL a_bClickSeq){
+    // ① 右键=微信类特例分派 v1.0.192（直发回调任意组合均触发微信菜单创建必崩 Weixin.dll
+    //    渲染路径空指针写，8 份转储同址实证；explorer 原生派发历史实证不崩）：微信类（回调窗
+    //    类名含 WxTrayIcon 或映像名 Weixin.exe/WeChat.exe）=宿主 ToolbarWindow32 合成鼠标
+    //    消息+前台让渡；其他软件=直发双契约收尾事件 v1.0.190（老式 RBUTTONUP（老式程序收此
+    //    弹菜单）+v4 WM_CONTEXTMENU 单收尾（v4 程序收此弹菜单），不发原始 v4 DOWN/UP 防双
+    //    触发，坐标=按钮矩形中心屏坐标）——两分支均以前台让渡链（KB135788）保菜单不被遮挡
+    //    且可正常关闭
+    if(a_uMouseMsg==WM_RBUTTONUP && a_itm.hOwner && ::IsWindow(a_itm.hOwner) && a_itm.uMsg){
+        // v1.0.192 微信类特例分派：直发回调（老式 RBUTTONUP/v4 CONTEXTMENU 任意组合）均触发
+        // 微信自身菜单创建缺陷——Weixin.dll+0xFC0D0 渲染路径空指针写崩溃（184/190/191 三个
+        // 版本时代 8 份转储逐字节同址，与让渡机制无关）；而 explorer 原生派发历史实证不崩。
+        // 识别=回调窗类名含 WxTrayIcon 或宿主映像名 Weixin.exe/WeChat.exe → 走宿主
+        // ToolbarWindow32 合成鼠标消息（v1.0.189 路径）+前台让渡；其他软件维持直发双契约
+        BOOL bWx=FALSE;
+        {
+            TCHAR szCls[96]={0};
+            if(::GetClassName(a_itm.hOwner,szCls,96)>0 && _tcsstr(szCls,_T("WxTrayIcon")))
+                bWx=TRUE;
+            else{
+                DWORD dwPid=0;
+                ::GetWindowThreadProcessId(a_itm.hOwner,&dwPid);
+                HANDLE hP=dwPid?::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,dwPid):NULL;
+                if(hP){
+                    TCHAR szExe[MAX_PATH]={0}; DWORD dwLen=MAX_PATH;
+                    if(::QueryFullProcessImageName(hP,0,szExe,&dwLen)){
+                        LPCTSTR pszNm=_tcsrchr(szExe,_T('\\'));
+                        pszNm=pszNm?pszNm+1:szExe;
+                        if(!_tcsicmp(pszNm,_T("Weixin.exe")) || !_tcsicmp(pszNm,_T("WeChat.exe")))
+                            bWx=TRUE;
+                    }
+                    ::CloseHandle(hP);
+                }
+            }
+        }
+        if(bWx){
+            BOOL bSent=FALSE;
+            if(m_hTrayToolbar && ::IsWindow(m_hTrayToolbar) && !::IsRectEmpty(&a_itm.rcBtn)){
+                POINT ptBtn={(a_itm.rcBtn.left+a_itm.rcBtn.right)/2,(a_itm.rcBtn.top+a_itm.rcBtn.bottom)/2};
+                ::PostMessage(m_hTrayToolbar,WM_RBUTTONDOWN,0,MAKELPARAM(ptBtn.x,ptBtn.y));
+                ::PostMessage(m_hTrayToolbar,WM_RBUTTONUP,0,MAKELPARAM(ptBtn.x,ptBtn.y));
+                bSent=TRUE;
+            }
+            DWORD dwPid2=0;
+            ::GetWindowThreadProcessId(a_itm.hOwner,&dwPid2);
+            if(dwPid2) ::AllowSetForegroundWindow(dwPid2);
+            DWORD dwMine=::GetCurrentThreadId();
+            DWORD dwTgt=::GetWindowThreadProcessId(a_itm.hOwner,NULL);
+            if(dwTgt && dwTgt!=dwMine)
+                ::SetForegroundWindow(a_itm.hOwner);
+            QtEdgeBarLog(_T("TRAY-RCLICK wx native sent=%d owner=%p pid=%u"),bSent,(void*)a_itm.hOwner,dwPid2);
+            return;
+        }
+        ::PostMessage(a_itm.hOwner,a_itm.uMsg,a_itm.uID,WM_RBUTTONUP);
+        POINT ptCtx={-1,-1};
+        if(m_hTrayToolbar && ::IsWindow(m_hTrayToolbar) && !::IsRectEmpty(&a_itm.rcBtn)){
+            ptCtx.x=(a_itm.rcBtn.left+a_itm.rcBtn.right)/2;
+            ptCtx.y=(a_itm.rcBtn.top+a_itm.rcBtn.bottom)/2;
+            ::ClientToScreen(m_hTrayToolbar,&ptCtx);
+        }
+        else if(!::GetCursorPos(&ptCtx)){ ptCtx.x=-1; ptCtx.y=-1; }
+        ::PostMessage(a_itm.hOwner,a_itm.uMsg,MAKEWPARAM(a_itm.uID,WM_CONTEXTMENU),MAKELPARAM((SHORT)ptCtx.x,(SHORT)ptCtx.y));
+        // 前台让渡链（KB135788 前台属主）：合成点击未产生 OS 输入事件，目标程序菜单前的
+        // SetForegroundWindow 会被前台锁拒绝→菜单坠入非前台带被本窗 TOPMOST 遮挡且永不关闭。
+        // v1.0.191 改官方授权链：本窗此刻持前台（用户刚点镜像）→AllowSetForegroundWindow
+        // 把前台权授予目标进程（官方 API，真实 shell 转发托盘点击时同款机制）→平直
+        // SetForegroundWindow 让渡（前台进程对任意窗口必成功）；弃用 v1.0.190 的
+        // AttachThreadInput——跨进程输入队列合并对 Chromium/Qt 类托盘（微信）高危，
+        // 用户实测必崩（Weixin.dll 渲染路径空指针写）
+        DWORD dwMine=::GetCurrentThreadId();
+        DWORD dwPid=0;
+        ::GetWindowThreadProcessId(a_itm.hOwner,&dwPid);
+        if(dwPid) ::AllowSetForegroundWindow(dwPid);
+        DWORD dwTgt=::GetWindowThreadProcessId(a_itm.hOwner,NULL);
+        if(dwTgt && dwTgt!=dwMine)
+            ::SetForegroundWindow(a_itm.hOwner);
+        QtEdgeBarLog(_T("TRAY-RCLICK direct owner=%p"),(void*)a_itm.hOwner);
+        return;
+    }
+    // ② 左键/双击按注册版本分路 v1.0.196：老式契约图标（TRAYDATA uVersion!=4，如 Orange/tao）
+    //    explorer 对合成点击不派发（提权探针实证 0/9），改直发老式契约到回调窗（单击=DOWN+UP、
+    //    双击=DBLCLK+UP；本机 QuickTool 与目标同为 High IL 不受 UIPI 拦，提权探针实证 Orange 响应）；
+    //    v4 图标走 ③ explorer 原生（微信实证正常）
+    if(a_uMouseMsg!=WM_RBUTTONUP && a_itm.uVersion!=4 && a_itm.hOwner && ::IsWindow(a_itm.hOwner) && a_itm.uMsg){
+        if(a_uMouseMsg==WM_LBUTTONDOWN){
+            ::PostMessage(a_itm.hOwner,a_itm.uMsg,a_itm.uID,WM_LBUTTONDOWN);
+            if(a_bClickSeq)
+                ::PostMessage(a_itm.hOwner,a_itm.uMsg,a_itm.uID,WM_LBUTTONUP);
+        }
+        else if(a_uMouseMsg==WM_LBUTTONDBLCLK){
+            ::PostMessage(a_itm.hOwner,a_itm.uMsg,a_itm.uID,WM_LBUTTONDBLCLK);
+            ::PostMessage(a_itm.hOwner,a_itm.uMsg,a_itm.uID,WM_LBUTTONUP);
+        }
+        return;
+    }
+    // ③ v4 图标左键/双击=合成鼠标消息直发宿主 ToolbarWindow32（explorer 按图标注册契约原生
+    //    派发，与真托盘点击完全同路——v1.0.189 实测微信左键正常弹主窗不崩溃）
+    if(m_hTrayToolbar && ::IsWindow(m_hTrayToolbar) && !::IsRectEmpty(&a_itm.rcBtn)){
+        POINT ptBtn={(a_itm.rcBtn.left+a_itm.rcBtn.right)/2,(a_itm.rcBtn.top+a_itm.rcBtn.bottom)/2};
+        switch(a_uMouseMsg){
+            case WM_LBUTTONDOWN:          // 单击=DOWN+UP（a_bClickSeq=TRUE）
+                ::PostMessage(m_hTrayToolbar,WM_LBUTTONDOWN,0,MAKELPARAM(ptBtn.x,ptBtn.y));
+                if(a_bClickSeq)
+                    ::PostMessage(m_hTrayToolbar,WM_LBUTTONUP,0,MAKELPARAM(ptBtn.x,ptBtn.y));
+                break;
+            case WM_LBUTTONDBLCLK:        // 双击=DOWN+DBLCLK+UP（首轮单击 DOWN+UP 已由 OnLButtonDown 发出，补全真实双击时序）
+                ::PostMessage(m_hTrayToolbar,WM_LBUTTONDOWN,0,MAKELPARAM(ptBtn.x,ptBtn.y));
+                ::PostMessage(m_hTrayToolbar,WM_LBUTTONDBLCLK,0,MAKELPARAM(ptBtn.x,ptBtn.y));
+                ::PostMessage(m_hTrayToolbar,WM_LBUTTONUP,0,MAKELPARAM(ptBtn.x,ptBtn.y));
+                break;
+            case WM_RBUTTONUP:            // 右键（hOwner 断链时才走此，同直发语义改发给宿主由 explorer 派发）
+                ::PostMessage(m_hTrayToolbar,WM_RBUTTONDOWN,0,MAKELPARAM(ptBtn.x,ptBtn.y));
+                ::PostMessage(m_hTrayToolbar,WM_RBUTTONUP,0,MAKELPARAM(ptBtn.x,ptBtn.y));
+                break;
+            default:
+                break;                    // 其余消息非托盘点击三元组
+        }
+        return;
+    }
+    // ② 兜底：explorer 断链（重启间隙/rcBtn 缺）时直发回调三元组，尽力而为
     if(a_itm.hOwner && ::IsWindow(a_itm.hOwner) && a_itm.uMsg){
         ::PostMessage(a_itm.hOwner,a_itm.uMsg,a_itm.uID,a_uMouseMsg);
         if(a_bClickSeq && a_uMouseMsg==WM_LBUTTONDOWN)
             ::PostMessage(a_itm.hOwner,a_itm.uMsg,a_itm.uID,WM_LBUTTONUP);
+        // v4 新契约补发（NOTIFYICON_VERSION_4 软件只认这套，见函数头说明）
+        POINT ptCur={-1,-1};
+        if(!::GetCursorPos(&ptCur)){ ptCur.x=-1; ptCur.y=-1; }
+        LPARAM lParamV4=MAKELPARAM((SHORT)ptCur.x,(SHORT)ptCur.y);
+        UINT uEvtTail=0;                  // 序列收尾事件（NIN_SELECT/WM_CONTEXTMENU）
+        switch(a_uMouseMsg){
+            case WM_LBUTTONDOWN:          // 单击序列 DOWN→UP→NIN_SELECT
+                ::PostMessage(a_itm.hOwner,a_itm.uMsg,MAKEWPARAM(a_itm.uID,WM_LBUTTONDOWN),lParamV4);
+                ::PostMessage(a_itm.hOwner,a_itm.uMsg,MAKEWPARAM(a_itm.uID,WM_LBUTTONUP),lParamV4);
+                uEvtTail=NIN_SELECT;
+                break;
+            case WM_LBUTTONDBLCLK:        // 双击序列 DBLCLK→UP→NIN_SELECT
+                ::PostMessage(a_itm.hOwner,a_itm.uMsg,MAKEWPARAM(a_itm.uID,WM_LBUTTONDBLCLK),lParamV4);
+                ::PostMessage(a_itm.hOwner,a_itm.uMsg,MAKEWPARAM(a_itm.uID,WM_LBUTTONUP),lParamV4);
+                uEvtTail=NIN_SELECT;
+                break;
+            case WM_RBUTTONUP:            // 右键序列 DOWN→UP→WM_CONTEXTMENU
+                ::PostMessage(a_itm.hOwner,a_itm.uMsg,MAKEWPARAM(a_itm.uID,WM_RBUTTONDOWN),lParamV4);
+                ::PostMessage(a_itm.hOwner,a_itm.uMsg,MAKEWPARAM(a_itm.uID,WM_RBUTTONUP),lParamV4);
+                uEvtTail=WM_CONTEXTMENU;
+                break;
+            default:
+                return;                   // 其余消息非托盘点击三元组，不发 v4
+        }
+        ::PostMessage(a_itm.hOwner,a_itm.uMsg,MAKEWPARAM(a_itm.uID,uEvtTail),lParamV4);
         return;
-    }
-    if(m_hTrayToolbar && ::IsWindow(m_hTrayToolbar) && !::IsRectEmpty(&a_itm.rcBtn)){
-        POINT ptBtn={(a_itm.rcBtn.left+a_itm.rcBtn.right)/2,(a_itm.rcBtn.top+a_itm.rcBtn.bottom)/2};
-        ::PostMessage(m_hTrayToolbar,a_uMouseMsg,0,MAKELPARAM(ptBtn.x,ptBtn.y));
-        if(a_bClickSeq && a_uMouseMsg==WM_LBUTTONDOWN)
-            ::PostMessage(m_hTrayToolbar,WM_LBUTTONUP,0,MAKELPARAM(ptBtn.x,ptBtn.y));
     }
 }
 
@@ -567,8 +878,7 @@ BOOL CSysAreaWnd::SweepTray(){
     ZeroMemory(&itmVolNew,sizeof(itmVolNew));
     DWORD dwSweepStart=::GetTickCount();
     DWORD_PTR dwRes=0;
-    int iCap=0,iChevX,iPowX,iNetX,iVolX;
-    CalcLayout(iCap,iChevX,iPowX,iNetX,iVolX);      // 镜像带容量（系统三联在场性取上拍快照，下拍自校准）
+    int iCap=TrayCapacity();                        // 镜像带总容量（v1.0.198 按行数上限×单行容量，自动两行时翻倍；系统三联在场性取上拍快照，下拍自校准）
     ::SetLastError(0);                              // 隔离残留 GLE：下方失败分支凭 gle=5 识别 UIPI 拦截
     BOOL bBtnOk=!!::SendMessageTimeout(hToolbar,TB_BUTTONCOUNT,0,0,SMTO_ABORTIFHUNG,500,&dwRes);
     DWORD dwGLEBtn=::GetLastError();                // 紧随保存：中途日志调用会冲掉 GLE
@@ -589,6 +899,7 @@ BOOL CSysAreaWnd::SweepTray(){
                     if(tbBtn.fsState & TBSTATE_HIDDEN) continue;    // Q9：仅可见区图标
                     QT_TRAY_ITEM itmTray;
                     ZeroMemory(&itmTray,sizeof(itmTray));
+                    QtReadTrayTip(hProc,(DWORD_PTR)tbBtn.iString,itmTray.szTip);   // 悬停提示原文（v1.0.199；系统三联/镜像共用，分类前全量取）
                     HICON hSrc=NULL;
                     BOOL bParsed=FALSE;
                     // dwData→远端读 64B→校验式解析（探测两候选取先通过者）
@@ -596,7 +907,7 @@ BOOL CSysAreaWnd::SweepTray(){
                         BYTE byData[64]={0};
                         SIZE_T cbRead=0;
                         if(::ReadProcessMemory(hProc,(LPCVOID)tbBtn.dwData,byData,sizeof(byData),&cbRead) && cbRead==sizeof(byData))
-                            bParsed=QtParseTrayData(byData,itmTray.hOwner,itmTray.uID,itmTray.uMsg,hSrc);
+                            bParsed=QtParseTrayData(byData,itmTray.hOwner,itmTray.uID,itmTray.uMsg,hSrc,itmTray.uVersion);
                     }
                     // 归类：系统三联入专槽（首见占位；图标解析成功才入槽，失败不占槽防半残），
                     // 普通应用入镜像带（容量满跳过追加但继续扫系统图标——三联不受镜像带宽挤占）
@@ -640,6 +951,14 @@ BOOL CSysAreaWnd::SweepTray(){
                     }
                     // 普通应用：解析成功才有图标（解析失败仍占位不绘制，点击不命中）
                     if(bParsed && hSrc){
+                        // v1.0.188：普通项也读按钮矩形（TB_GETRECT 按 idCommand，三专槽同式）——
+                        // 点击转发主路径合成鼠标消息直发宿主按钮中心用
+                        RECT rcZero={0,0,0,0};
+                        if(bufTbb.Write(&rcZero,sizeof(rcZero))){
+                            DWORD_PTR dwRect=0;
+                            if(::SendMessageTimeout(hToolbar,TB_GETRECT,tbBtn.idCommand,(LPARAM)bufTbb.Ptr(),SMTO_ABORTIFHUNG,500,&dwRect))
+                                bufTbb.Read(&itmTray.rcBtn,sizeof(itmTray.rcBtn));
+                        }
                         itmTray.hIconSrc=hSrc;              // 宿主句柄值仅存比对用
                         itmTray.hIconOwn=QtCopyIconTinted(hSrc);  // 自有拷贝+白模板按需着色（失败=NULL 仅无图不崩）
                     }
@@ -664,6 +983,7 @@ BOOL CSysAreaWnd::SweepTray(){
             if(m_aTray[i].hOwner!=aNew[i].hOwner || m_aTray[i].uID!=aNew[i].uID
                 || m_aTray[i].hIconSrc!=aNew[i].hIconSrc){ bSame=FALSE; break; }
             if((m_aTray[i].hIconOwn!=NULL)!=(aNew[i].hIconOwn!=NULL)){ bSame=FALSE; break; }  // 拷贝在场性（防 CopyIcon 偶发失败后死锁空画）
+            if(_tcscmp(m_aTray[i].szTip,aNew[i].szTip)!=0){ bSame=FALSE; break; }             // 提示文本变（v1.0.199：电源/扬声器动态文本跟随）
         }
     }
     if(bSame) bSame=QtSameTrayItem(m_itmPower,itmPowNew) && QtSameTrayItem(m_itmNet,itmNetNew) && QtSameTrayItem(m_itmVol,itmVolNew);
@@ -682,6 +1002,9 @@ BOOL CSysAreaWnd::SweepTray(){
     m_itmPower=itmPowNew;
     m_itmNet=itmNetNew;
     m_itmVol=itmVolNew;
+    SyncHoverFromCursor();                              // 镜像增删后悬停目标码（序号型）按光标现位重判，防高亮错位到邻位图标（v1.0.197）
+    HideTrayTip();                                      // v1.0.199：托盘集合变更，在显提示的条目（序号/文本）可能已换→撤；仍在提示目标上则下拍重计延迟
+    ArmTrayTip();
     Invalidate(FALSE);
     return TRUE;
 }
@@ -691,19 +1014,10 @@ BOOL CSysAreaWnd::SweepTray(){
 // 折叠托盘溢出窗在场则收起（任务4）：经真实 chevron 按钮收（与弹开同一条 BM_CLICK 路径，
 // explorer 自行维护弹/收切换态，对称可靠）；chevron 断链兜底 WM_CLOSE。不在场零动作
 void CSysAreaWnd::CloseOverflowIfVisible(){
-    HWND hOvf=::FindWindow(_T("NotifyIconOverflowWindow"),NULL);
-    if(!hOvf || !::IsWindowVisible(hOvf)) return;
+    HWND hOvf=QtTrayOverflowWnd();                   // v1.0.203 单一事实源（原 FindWindow+可见性直查）
+    if(!hOvf) return;
     if(m_hChevron && ::IsWindow(m_hChevron)) ::PostMessage(m_hChevron,BM_CLICK,0,0);
     else ::PostMessage(hOvf,WM_CLOSE,0,0);
-}
-
-// 折叠托盘溢出窗在场探测（任务6 2026.11.03）：该窗属 explorer，与 m_hChevron 链无关，
-// 在场期间贴边收缩须豁免——光标移向它必然离开主窗保持区，轮询/LEAVE 收缩先藏主窗会
-// 经 CloseSysPopups 把它连带收走（托盘图标点不到=缺陷②）。FindWindow+可见性直查，
-// 无实例状态零开销（m_wndSysArea 句柄未建时同样安全），static 供 m_wndSysArea 实例调用
-BOOL CSysAreaWnd::IsTrayOverflowOpen(){
-    HWND hOvf=::FindWindow(_T("NotifyIconOverflowWindow"),NULL);
-    return (hOvf && ::IsWindowVisible(hOvf))?TRUE:FALSE;
 }
 
 // ==================== 无线网/扬声器槽交互（任务1/2）2026.10.31 ====================
@@ -1484,6 +1798,17 @@ void CSysAreaWnd::ConnectWlanNetwork(const CString& a_sSsid,BOOL a_bSecure,BOOL 
 
 #endif // _WIN64
 
+// 折叠托盘溢出窗在场探测（任务6 2026.11.03）：该窗属 explorer，与 m_hChevron 链无关，
+// 在场期间贴边收缩须豁免——光标移向它必然离开主窗保持区，轮询/LEAVE 收缩先藏主窗会
+// 经 CloseSysPopups 把它连带收走（托盘图标点不到=缺陷②）。FindWindow+可见性直查，
+// 无实例状态零开销（m_wndSysArea 句柄未建时同样安全），static 供 m_wndSysArea 实例调用。
+// 原位于 x64 段内致 Win32 链接 LNK2001，移出至公共区（纯 Win32 实现与位深无关，v1.0.172）
+// 原 v1.0.96 为 FindWindow+可见性直查；v1.0.203 改经 QtTrayOverflowWnd 单一事实源（遮挡检测
+// 跳过/置顶维护让位/沉窗同源，类名只此一处）
+BOOL CSysAreaWnd::IsTrayOverflowOpen(){
+    return QtTrayOverflowWnd()!=NULL;
+}
+
 // ==================== 时钟区月历浮窗（v1.0.90）2026.11.01 ====================
 // 自绘月历（仿 Win10/11 托盘日历审美）：头部‹ 2026年11月 ›+星期列头+6×7 日格（邻月补位
 // 暗灰/今日强调色圆角块反白/悬停浅色圆角）+底栏「今天」钮。NOACTIVATE 弹出不抢焦点，
@@ -1504,11 +1829,132 @@ static int QtDaysInMonth(int a_iYear,int a_iMonth){
     return aDays[a_iMonth-1];
 }
 
+// ==================== 日格 Tooltip 弹出窗（v1.0.172 2026.12.01）====================
+
+BEGIN_MESSAGE_MAP(CQtCalTipWnd, CWnd)
+    ON_WM_PAINT()
+    ON_WM_ERASEBKGND()
+    ON_WM_MOUSEACTIVATE()
+    ON_WM_NCHITTEST()
+END_MESSAGE_MAP()
+
+CQtCalTipWnd::CQtCalTipWnd(){
+    m_hFont=NULL;
+}
+
+CQtCalTipWnd::~CQtCalTipWnd(){
+    // 常规路径：owner（月历）销毁时系统已连带销毁本窗；此处仅防御性兜底
+    if(GetSafeHwnd()) DestroyWindow();
+}
+
+int CQtCalTipWnd::OnMouseActivate(CWnd*,UINT,UINT){
+    return MA_NOACTIVATE;                                  // 提示窗不抢焦点
+}
+
+LRESULT CQtCalTipWnd::OnNcHitTest(CPoint){
+    return HTTRANSPARENT;                                  // 点击穿透：鼠标消息归下层月历窗
+}
+
+BOOL CQtCalTipWnd::OnEraseBkgnd(CDC* pDC){
+    CRect rc;
+    GetClientRect(&rc);
+    pDC->FillSolidRect(rc,QtSysAreaBkColor());
+    return TRUE;
+}
+
+void CQtCalTipWnd::HideTip(){
+    if(GetSafeHwnd() && IsWindowVisible()) ShowWindow(SW_HIDE);
+}
+
+// 量文定尺→建窗（惰性一次）→定位（月历左侧优先，放不下→右侧→上方，均夹取工作区）→显示。
+// 度量与 OnPaint 同字体同格式（DT_WORDBREAK|DT_NOPREFIX），尺寸一致不裁字
+BOOL CQtCalTipWnd::ShowTip(HWND a_hOwner,HFONT a_hFont,LPCTSTR a_szText,CRect a_rcCell,CRect a_rcFly){
+    m_aLines.RemoveAll();
+    m_hFont=a_hFont;
+    CString sAll(a_szText);
+    int iPos=0;
+    while(iPos<=sAll.GetLength()){                        // 按 \n 拆段（末尾空段亦保留，防御）
+        int iNl=sAll.Find(_T('\n'),iPos);
+        if(iNl<0){ m_aLines.Add(sAll.Mid(iPos)); break; }
+        m_aLines.Add(sAll.Mid(iPos,iNl-iPos));
+        iPos=iNl+1;
+    }
+    int iTextW=0,iTextH=0;
+    CWindowDC dc(NULL);                                    // 屏幕墙度量
+    CFont* pOld=NULL;
+    if(m_hFont) pOld=dc.SelectObject(CFont::FromHandle(m_hFont));
+    for(int i=0;i<m_aLines.GetSize();i++){
+        CRect rcMe(0,0,QT_CALFLY_TIP_MAX_W,0);
+        dc.DrawText(m_aLines[i],&rcMe,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);
+        iTextW=max(iTextW,rcMe.Width());
+        iTextH+=rcMe.Height();
+    }
+    if(pOld) dc.SelectObject(pOld);
+    const int iW=iTextW+16,iH=iTextH+12;
+    if(!GetSafeHwnd()){
+        CWnd* pOwner=(a_hOwner && ::IsWindow(a_hOwner))?CWnd::FromHandle(a_hOwner):NULL;
+        if(!CreateEx(WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_TRANSPARENT,_T("STATIC"),_T("QTCalTip"),
+            WS_POPUP,CRect(0,0,iW,iH),pOwner,0)) return FALSE;
+    }
+    MONITORINFO mi={sizeof(mi)};
+    HMONITOR hMon=::MonitorFromRect(a_rcFly,MONITOR_DEFAULTTONEAREST);
+    CRect rcWork(0,0,GetSystemMetrics(SM_CXSCREEN),GetSystemMetrics(SM_CYSCREEN));
+    if(::GetMonitorInfo(hMon,&mi)) rcWork=mi.rcWork;
+    int iX=a_rcFly.left-4-iW;
+    int iY=a_rcCell.top;
+    if(iX<rcWork.left) iX=a_rcFly.right+4;                 // 左侧放不下→右侧
+    if(iX+iW>rcWork.right){                                // 右侧也放不下→月历上方、右缘对齐
+        iX=a_rcFly.right-iW;
+        iY=a_rcFly.top-4-iH;
+    }
+    if(iY+iH>rcWork.bottom) iY=rcWork.bottom-iH;           // 兜底夹取工作区（极端小屏）
+    if(iY<rcWork.top) iY=rcWork.top;
+    if(iX<rcWork.left) iX=rcWork.left;
+    SetWindowPos(&wndTopMost,iX,iY,iW,iH,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+    Invalidate(FALSE);
+    return TRUE;
+}
+
+// 整幅自绘：主题底+1px 细边框+逐段绘制（首行强调色/事件行「·」暗色/其余正文色）
+void CQtCalTipWnd::OnPaint(){
+    CPaintDC dc(this);
+    CRect rc;
+    GetClientRect(&rc);
+    dc.FillSolidRect(rc,QtSysAreaBkColor());
+    const COLORREF crBorder=(g_eQtTheme==QT_THEME_DARK)?RGB(70,76,96):RGB(173,178,190);
+    const COLORREF crText=(g_eQtTheme==QT_THEME_DARK)?RGB(222,226,234):RGB(0,0,0);
+    const COLORREF crDim=(g_eQtTheme==QT_THEME_DARK)?RGB(150,156,172):RGB(130,135,148);
+    const COLORREF crAccent=RGB(0,120,215);                // 与月历今日块同强调色
+    CPen penB(PS_SOLID,1,crBorder);
+    CPen* pOldPen=dc.SelectObject(&penB);
+    CBrush* pOldBrush=(CBrush*)dc.SelectStockObject(NULL_BRUSH);
+    dc.Rectangle(&rc);
+    dc.SelectObject(pOldPen);
+    dc.SelectObject(pOldBrush);
+    CFont* pOld=NULL;
+    if(m_hFont) pOld=dc.SelectObject(CFont::FromHandle(m_hFont));
+    dc.SetBkMode(TRANSPARENT);
+    int iY=rc.top+6;
+    for(int i=0;i<m_aLines.GetSize();i++){
+        const CString& sLine=m_aLines[i];
+        // 先量后绘（与 ShowTip 同字体同格式）：DrawText 无 DT_NOCLIP 时裁剪到矩形——零高矩形会把整行裁空
+        // （v1.0.173 修「提示窗空白」）；且非 DT_CALCRECT 的 DrawText 不改写矩形，Height() 恒 0 会让各行叠在同一基线
+        CRect rcMe(0,0,QT_CALFLY_TIP_MAX_W,0);
+        dc.DrawText(sLine,&rcMe,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);
+        CRect rcLine(rc.left+8,iY,rc.left+8+QT_CALFLY_TIP_MAX_W,iY+rcMe.Height());
+        dc.SetTextColor((i==0)?crAccent:((sLine.GetLength()>0 && sLine[0]==_T('·'))?crDim:crText));
+        dc.DrawText(sLine,&rcLine,DT_WORDBREAK|DT_NOPREFIX);
+        iY+=rcMe.Height();
+    }
+    dc.SelectObject(pOld);
+}
+
 BEGIN_MESSAGE_MAP(CCalFlyoutWnd, CWnd)
     ON_WM_PAINT()
     ON_WM_ERASEBKGND()
     ON_WM_MOUSEACTIVATE()
     ON_WM_LBUTTONDOWN()
+    ON_WM_RBUTTONUP()
     ON_WM_MOUSEMOVE()
     ON_WM_MOUSELEAVE()
     ON_WM_TIMER()
@@ -1522,6 +1968,9 @@ CCalFlyoutWnd::CCalFlyoutWnd(){
     m_iDispMonth=1;
     m_iHoverDay=-1;
     m_iHoverBtn=0;
+    m_iTipCell=-1;
+    m_bTipShown=FALSE;
+    m_bSchedUiOpen=FALSE;
 }
 
 CCalFlyoutWnd::~CCalFlyoutWnd(){
@@ -1539,6 +1988,8 @@ BOOL CCalFlyoutWnd::Create(CSysAreaWnd* a_pOwner,CRect a_rcSlot){
     m_iDispMonth=st.wMonth;
     m_iHoverDay=-1;
     m_iHoverBtn=0;
+    m_iTipCell=-1;
+    m_bTipShown=FALSE;
     CRect rcFly(a_rcSlot.right-8-QT_CALFLY_W,a_rcSlot.top-QT_CALFLY_H,a_rcSlot.right-8,a_rcSlot.top);
     HMONITOR hMon=::MonitorFromPoint(a_rcSlot.CenterPoint(),MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi={sizeof(mi)};
@@ -1550,7 +2001,7 @@ BOOL CCalFlyoutWnd::Create(CSysAreaWnd* a_pOwner,CRect a_rcSlot){
     if(!CreateEx(WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,_T("STATIC"),_T("QTCalFlyout"),
         WS_POPUP|WS_BORDER|SS_NOTIFY,rcFly,a_pOwner,0)) return FALSE;
     ShowWindow(SW_SHOWNOACTIVATE);
-    // 11pt 文本字体（界面新代码缺省；惰性建一次）
+    // 11pt 文本字体（界面新代码缺省；惰性建一次）+ 8pt 红字计数徽标（v1.0.178 需求1）
     if(!m_ftFly.GetSafeHandle()){
         NONCLIENTMETRICS ncm={0};
         ncm.cbSize=sizeof(ncm);
@@ -1559,6 +2010,12 @@ BOOL CCalFlyoutWnd::Create(CSysAreaWnd* a_pOwner,CRect a_rcSlot){
         CClientDC dc(this);
         lf.lfHeight=-MulDiv(11,dc.GetDeviceCaps(LOGPIXELSY),72);
         m_ftFly.CreateFontIndirect(&lf);
+        LOGFONT lfB=lf;
+        lfB.lfHeight=-MulDiv(8,dc.GetDeviceCaps(LOGPIXELSY),72);
+        m_ftBadge.CreateFontIndirect(&lfB);
+        LOGFONT lfL=lf;
+        lfL.lfHeight=-MulDiv(75,dc.GetDeviceCaps(LOGPIXELSY),720);   // 7.5pt 农历小字（v1.0.182）
+        m_ftLunar.CreateFontIndirect(&lfL);
     }
     Invalidate(FALSE);
     SetTimer(QT_CALFLY_TIMER,QT_CALFLY_POLL_MS,NULL);
@@ -1640,7 +2097,7 @@ void CCalFlyoutWnd::OnPaint(){
     // 星期列头（日..六，双语，周日始——与 QT_TXT_WDAY 枚举序一致）
     pDraw->SetTextColor(crDim);
     for(int iCol=0;iCol<7;iCol++){
-        CRect rcW(12+iCol*32,36,12+(iCol+1)*32,60);
+        CRect rcW(12+iCol*QT_CALFLY_CELL,36,12+(iCol+1)*QT_CALFLY_CELL,60);
         pDraw->DrawText(QtLS((QT_TXT)(QT_TXT_CAL_WDAY_SUN+iCol)),&rcW,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
     }
     // 6×7 日格：1 号前补上月尾、月末补下月头（暗灰），当月正常色，今日=强调色实心圆角块+反白
@@ -1651,7 +2108,7 @@ void CCalFlyoutWnd::OnPaint(){
     ::GetLocalTime(&stNow);
     for(int iCell=0;iCell<42;iCell++){
         int iRow=iCell/7,iCol=iCell%7;
-        CRect rcDay(12+iCol*32,60+iRow*32,12+(iCol+1)*32,60+(iRow+1)*32);
+        CRect rcDay(12+iCol*QT_CALFLY_CELL,60+iRow*QT_CALFLY_CELL,12+(iCol+1)*QT_CALFLY_CELL,60+(iRow+1)*QT_CALFLY_CELL);
         int iDay=iCell-iLead+1;
         BOOL bIn=(iDay>=1 && iDay<=iDim);
         if(!bIn) iDay=(iDay<1)?(iDimPrev+iDay):(iDay-iDim);   // 邻月补位：负=上月尾、超=下月头
@@ -1671,7 +2128,57 @@ void CCalFlyoutWnd::OnPaint(){
         pDraw->SelectObject(pOldBrush);
         CString sDay;
         sDay.Format(_T("%d"),iDay);
-        pDraw->DrawText(sDay,&rcDay,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+        // v1.0.182 需求2：日格双行——上行公历大字（格上 60%），下行农历小字（优先级：节气>农历节日>公历节日>农历日；
+        // 邻月补位格照绘暗灰不夺目；节气/节日改强调色。单行缺省路径（表外年份/无农历）沿用居中）
+        int iLY=0,iLM=0,iLD=0;
+        CellToDate(iCell,&iLY,&iLM,&iLD);
+        BOOL bLeap=FALSE;
+        QT_LUNAR_DATE ld;
+        ZeroMemory(&ld,sizeof(ld));
+        BOOL bHasLunar=QtLunarLookup(iLY,iLM,iLD,&ld);
+        CString sSub;
+        int iTerm=QtSolarTermLookup(iLY,iLM,iLD);
+        LPCTSTR szFest=QtLunarFestivalName(ld.iMonth,ld.bLeap,ld.iDay,iLM,iLD,iLY);
+        COLORREF crSub=(g_eQtTheme==QT_THEME_DARK)?RGB(255,214,90):RGB(200,120,0);   // 节气/节日小字暖色（暗主题金字/亮主题赭黄）
+        if(iTerm>=0){                                      // 节气最高优先（用户口径：优先显示节日或节气）
+            sSub=QtSolarTermName(iTerm); crSub=crAccent;
+        }else if(bHasLunar && szFest[0]){                  // 农历节日（春节/元宵/端午/七夕/中秋/重阳/腊八/除夕）
+            sSub=szFest; crSub=crAccent;
+        }else if(szFest[0]){                               // 公历节日（元旦/劳动/国庆等）
+            sSub=szFest; crSub=crAccent;
+        }else if(bHasLunar){                               // 平日=农历日名（初一..三十）
+            sSub=QtLunarDayName(ld.iDay);
+        }
+        if(sSub.IsEmpty()){                                // 表外兜底：单行居中（1601~1900 农历表外年份）
+            pDraw->DrawText(sDay,&rcDay,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+        }else{
+            const int iH=rcDay.Height();
+            CRect rcTop(rcDay.left,rcDay.top,rcDay.right,rcDay.top+iH*6/10);
+            CRect rcBot(rcDay.left,rcDay.top+iH*6/10,rcDay.right,rcDay.bottom);
+            pDraw->DrawText(sDay,&rcTop,DT_CENTER|DT_BOTTOM|DT_SINGLELINE);
+            CFont* pOldL=pDraw->SelectObject(&m_ftLunar);
+            COLORREF crOldS=pDraw->SetTextColor(bIn?crSub:crDim);
+            pDraw->DrawText(sSub,&rcBot,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
+            pDraw->SetTextColor(crOldS);
+            pDraw->SelectObject(pOldL);
+        }
+        // v1.0.178 需求1：日格左上角小号红字=该日日程数（当月与邻月补位格均计；今日反白块上仍红色）
+        {
+            int iCY=0,iCM=0,iCD=0;
+            CellToDate(iCell,&iCY,&iCM,&iCD);
+            CArray<int,int> aCnt;
+            g_theSched.ItemsOnDate(iCY,iCM,iCD,aCnt);
+            if(aCnt.GetSize()>0){
+                CFont* pOldB=pDraw->SelectObject(&m_ftBadge);
+                COLORREF crOld=pDraw->SetTextColor(RGB(200,40,40));
+                CString sCnt;
+                sCnt.Format(_T("%d"),(int)aCnt.GetSize());
+                CRect rcBadge(rcDay.left+1,rcDay.top+2,rcDay.left+22,rcDay.top+16);
+                pDraw->DrawText(sCnt,&rcBadge,DT_LEFT|DT_TOP|DT_SINGLELINE|DT_NOPREFIX);
+                pDraw->SetTextColor(crOld);
+                pDraw->SelectObject(pOldB);
+            }
+        }
     }
     // 底栏：细分隔线+「今天」钮（悬停浅底圆角+文字点亮强调色）
     pDraw->FillSolidRect(12,QT_CALFLY_H-36,rc.Width()-24,1,crSep);
@@ -1710,6 +2217,7 @@ CRect CCalFlyoutWnd::TodayRect() const {
 
 // 翻月：月进位年；1601..9999 夹取（SYSTEMTIME 有效域，防荒年下翻越界）
 void CCalFlyoutWnd::ShiftMonth(int a_iDelta){
+    HideDayTip();                                          // 翻月撤旧格提示（旧格已指向别日）
     m_iDispMonth+=a_iDelta;
     if(m_iDispMonth<1){ m_iDispMonth=12; m_iDispYear--; }
     else if(m_iDispMonth>12){ m_iDispMonth=1; m_iDispYear++; }
@@ -1721,6 +2229,7 @@ void CCalFlyoutWnd::ShiftMonth(int a_iDelta){
 // 左键：‹›翻月/「今天」复位；日格点击无操作（系统日历同语义：仅浏览）
 void CCalFlyoutWnd::OnLButtonDown(UINT nFlags,CPoint point){
     UNREFERENCED_PARAMETER(nFlags);
+    HideDayTip();                                          // 按下即撤提示（弹层不随点击残留）
     if(NavRect(TRUE).PtInRect(point)){ ShiftMonth(-1); Invalidate(FALSE); return; }
     if(NavRect(FALSE).PtInRect(point)){ ShiftMonth(1); Invalidate(FALSE); return; }
     if(TodayRect().PtInRect(point)){
@@ -1747,13 +2256,22 @@ void CCalFlyoutWnd::OnMouseMove(UINT nFlags,CPoint point){
     else if(NavRect(FALSE).PtInRect(point)) iBtn=2;
     else if(TodayRect().PtInRect(point)) iBtn=3;
     int iDay=-1;
-    if(iBtn==0 && point.x>=12 && point.y>=60){
-        int iCol=(point.x-12)/32,iRow=(point.y-60)/32;
-        if(iCol<7 && iRow<6){
-            int iCell=iRow*7+iCol;
-            int iDayNum=iCell-QtDayOfWeek(m_iDispYear,m_iDispMonth,1)+1;
-            if(iDayNum>=1 && iDayNum<=QtDaysInMonth(m_iDispYear,m_iDispMonth)) iDay=iCell;
+    if(iBtn==0){
+        int iCell=CellAtPoint(point);                      // v1.0.183 修复：悬停命中复用 CellAtPoint
+        if(iCell>=0){                                      // （v1.0.182 日格 32→44 后此处 /32 残留致高亮格与光标错位）
+            int iY=0,iM=0,iD=0;
+            CellToDate(iCell,&iY,&iM,&iD);
+            if(iY==m_iDispYear && iM==m_iDispMonth) iDay=iCell;   // 当月格才悬停（邻月补位格不高亮，语义同旧 iDayNum 判定）
         }
+    }
+    // 日格 Tooltip：任一格（含邻月补位格）换格即撤旧提示+重计 400ms 延迟；移出格/移到钮即撤（v1.0.172）
+    int iCell=(iBtn==0)?CellAtPoint(point):-1;
+    if(iCell!=m_iTipCell){
+        KillTimer(QT_CALFLY_TIP_TIMER);
+        m_wndTip.HideTip();
+        m_bTipShown=FALSE;
+        m_iTipCell=iCell;
+        if(iCell>=0) SetTimer(QT_CALFLY_TIP_TIMER,QT_CALFLY_TIP_DELAY_MS,NULL);
     }
     if(iBtn!=m_iHoverBtn || iDay!=m_iHoverDay){
         m_iHoverBtn=iBtn;
@@ -1764,6 +2282,7 @@ void CCalFlyoutWnd::OnMouseMove(UINT nFlags,CPoint point){
 
 // 离窗清悬停（NOACTIVATE 窗收不到失活通知，显式 TrackMouseEvent 武装）
 void CCalFlyoutWnd::OnMouseLeave(){
+    HideDayTip();                                          // 离窗撤提示（停延迟+藏窗）
     if(m_iHoverDay!=-1 || m_iHoverBtn!=0){
         m_iHoverDay=-1;
         m_iHoverBtn=0;
@@ -1774,7 +2293,18 @@ void CCalFlyoutWnd::OnMouseLeave(){
 // 自关闭轮询（同音量/热点窗口径）：任意鼠标键按下且实光标本窗与时钟槽保持区外→收。
 // 时钟槽整条=保持区：槽位左键是弹/收 toggle，先收会把"收"变"重开"（闪烁，同 2026.10.31 槽位先例）
 void CCalFlyoutWnd::OnTimer(UINT_PTR nIDEvent){
+    if(nIDEvent==QT_CALFLY_TIP_TIMER){                     // 日格悬停延迟到点：复核光标仍在格内才弹
+        KillTimer(nIDEvent);
+        if(m_iTipCell<0) return;
+        CPoint pntTip;
+        ::GetCursorPos(&pntTip);
+        ScreenToClient(&pntTip);
+        if(CellAtPoint(pntTip)!=m_iTipCell) return;        // 延迟期间已离格（未收 MOUSEMOVE 的兜底）
+        ShowDayTip();
+        return;
+    }
     if(nIDEvent!=QT_CALFLY_TIMER){ CWnd::OnTimer(nIDEvent); return; }
+    if(m_bSchedUiOpen) return;                            // 日程菜单/编辑窗在场：挂起自关闭，关闭后恢复（FR-4/FR-24 v1.0.174）
     CPoint pnt;
     ::GetCursorPos(&pnt);
     CRect rc;
@@ -1787,8 +2317,128 @@ void CCalFlyoutWnd::OnTimer(UINT_PTR nIDEvent){
 }
 
 void CCalFlyoutWnd::OnDestroy(){
+    KillTimer(QT_CALFLY_TIP_TIMER);
+    m_iTipCell=-1;
+    m_bTipShown=FALSE;
+    if(m_wndTip.GetSafeHwnd()) m_wndTip.DestroyWindow();   // owned 提示窗正常已随本窗先毁，此处仅防御
     CWnd::OnDestroy();
     KillTimer(QT_CALFLY_TIMER);
+}
+
+// ---- 日格 Tooltip 辅助（v1.0.172）----
+
+// 客户点→42 格序号（含邻月补位格；网格外 -1）
+int CCalFlyoutWnd::CellAtPoint(CPoint a_pnt) const {
+    if(a_pnt.x<12 || a_pnt.y<60) return -1;
+    int iCol=(a_pnt.x-12)/QT_CALFLY_CELL,iRow=(a_pnt.y-60)/QT_CALFLY_CELL;
+    if(iCol<0 || iCol>=7 || iRow<0 || iRow>=6) return -1;
+    return iRow*7+iCol;
+}
+
+// 格序号→客户矩形（与 OnPaint 日格布局同源：12px 留白+QT_CALFLY_CELL 格）
+CRect CCalFlyoutWnd::CellRect(int a_iCell) const {
+    int iRow=a_iCell/7,iCol=a_iCell%7;
+    return CRect(12+iCol*QT_CALFLY_CELL,60+iRow*QT_CALFLY_CELL,12+(iCol+1)*QT_CALFLY_CELL,60+(iRow+1)*QT_CALFLY_CELL);
+}
+
+// 格序号→公历日期（1 号前补上月尾、月末后补下月头，与 OnPaint 同算法）
+void CCalFlyoutWnd::CellToDate(int a_iCell,int* a_piYear,int* a_piMonth,int* a_piDay) const {
+    int iLead=QtDayOfWeek(m_iDispYear,m_iDispMonth,1);
+    int iDay=a_iCell-iLead+1;
+    int iYear=m_iDispYear,iMonth=m_iDispMonth;
+    if(iDay<1){                                            // 上月尾
+        iMonth--;
+        if(iMonth<1){ iMonth=12; iYear--; }
+        iDay+=QtDaysInMonth(iYear,iMonth);
+    }else if(iDay>QtDaysInMonth(iYear,iMonth)){           // 下月头
+        iDay-=QtDaysInMonth(iYear,iMonth);
+        iMonth++;
+        if(iMonth>12){ iMonth=1; iYear++; }
+    }
+    if(a_piYear) *a_piYear=iYear;
+    if(a_piMonth) *a_piMonth=iMonth;
+    if(a_piDay) *a_piDay=iDay;
+}
+
+// 撤日格提示：停延迟定时器+藏提示窗+清格号（离窗/换格/翻月/今天/按下/销毁统一入口）
+void CCalFlyoutWnd::HideDayTip(){
+    KillTimer(QT_CALFLY_TIP_TIMER);
+    m_wndTip.HideTip();
+    m_bTipShown=FALSE;
+    m_iTipCell=-1;
+}
+
+// 延迟到点：格→日期→QtLunar 拼全文（农历/节气/历史事件，表外段自动省略）→以格顶/月历矩形为锚弹窗
+void CCalFlyoutWnd::ShowDayTip(){
+    int iYear=0,iMonth=0,iDay=0;
+    CellToDate(m_iTipCell,&iYear,&iMonth,&iDay);
+    CRect rcCell=CellRect(m_iTipCell);
+    ClientToScreen(&rcCell);
+    CRect rcFly;
+    GetWindowRect(&rcFly);
+    m_bTipShown=m_wndTip.ShowTip(m_hWnd,(HFONT)m_ftFly.GetSafeHandle(),QtCalDayTipText(iYear,iMonth,iDay),rcCell,rcFly);
+}
+
+// ---- 日格右键日程菜单（v1.0.174 任务8335b546）----
+
+// 当月日格右键：添加/修改/删除日程（FR-1）；邻月补位暗灰格不弹（A1）
+void CCalFlyoutWnd::OnRButtonUp(UINT nFlags, CPoint point){
+    UNREFERENCED_PARAMETER(nFlags);
+    HideDayTip();                                          // 按下即撤提示（弹层不随菜单残留）
+    TrackDayMenu(point);
+}
+
+// 日程摘要行（子菜单选目标/删除确认用）：HH:MM 类型 备注（换行转空格，截 40 字）
+static CString QtCalSchedSummary(const QT_SCHEDULE& a_s){
+    CString sNote(a_s.sNote);
+    sNote.Replace(_T('\r'),_T(' '));
+    sNote.Replace(_T('\n'),_T(' '));
+    sNote.Trim();
+    if(sNote.GetLength()>40) sNote=sNote.Left(40)+_T("...");
+    CString s;
+    s.Format(_T("%02d:%02d  %s  %s"),a_s.iHour,a_s.iMinute,QtSchedTypeName(a_s.iType),(LPCTSTR)sNote);
+    return s;
+}
+
+// 右键菜单→编辑窗/删除：菜单与编辑窗在场期 m_bSchedUiOpen=TRUE 挂起 100ms 自关闭轮询（FR-4/FR-24），
+// 属主 m_bCtxMenuOpen=TRUE 挂起贴边收缩（同 TrackClockMenu 口径）；前台属主=主对话框（浮窗为 NOACTIVATE）。
+// 当日无日程：修改/删除置灰；当日多条：修改/删除为子菜单逐条选目标（B1 悬置，取此最小合理口径）
+void CCalFlyoutWnd::TrackDayMenu(CPoint a_pntClient){
+    int iCell=CellAtPoint(a_pntClient);
+    if(iCell<0) return;
+    int iLead=QtDayOfWeek(m_iDispYear,m_iDispMonth,1);
+    int iDayNum=iCell-iLead+1;
+    if(iDayNum<1 || iDayNum>QtDaysInMonth(m_iDispYear,m_iDispMonth)) return;   // A1：邻月补位格不弹
+    CMenu menu;
+    if(!menu.CreatePopupMenu()) return;
+    // v1.0.178 需求2/3：仅两项——添加日程/查看日程（「修改日程」改「查看」，「删除日程」移除）
+    menu.AppendMenu(MF_STRING,QT_SD_CMD_ADD,QtLS(QT_TXT_SCH_MENU_ADD));
+    menu.AppendMenu(MF_STRING,QT_SD_CMD_VIEW,QtLS(QT_TXT_SCH_MENU_VIEW));
+    CQuickToolDlg* pHost=(m_pOwner)?m_pOwner->Host():NULL;
+    if(pHost){ pHost->SetForegroundWindow(); pHost->m_bCtxMenuOpen=TRUE; }   // 前台属主+收缩挂起（同 TrackClockMenu）
+    m_bSchedUiOpen=TRUE;
+    CPoint pnt=a_pntClient;
+    ClientToScreen(&pnt);
+    int iCmd=(int)menu.TrackPopupMenu(TPM_RETURNCMD|TPM_RIGHTBUTTON,pnt.x,pnt.y,this);
+    if(iCmd==QT_SD_CMD_ADD){
+        QT_SCHEDULE s;
+        int iY=0,iM=0,iD=0;
+        CellToDate(iCell,&iY,&iM,&iD);
+        int iH=0,iMi=0;
+        QtSchedNow(NULL,NULL,NULL,&iH,&iMi);
+        s.Reset(iY,iM,iD,iH,iMi);                       // FR-5：新建态缺省=所点日格日期+当前时刻（A2）
+        CQtScheduleDlg dlg(s,FALSE,pHost);              // owner=主对话框：主窗模态禁用，浮窗不会被 toggle/收缩收走
+        if(dlg.DoModal()==IDOK) g_theSched.AddItem(dlg.Result());
+    }else if(iCmd==QT_SD_CMD_VIEW){
+        int iY=0,iM=0,iD=0;
+        CellToDate(iCell,&iY,&iM,&iD);                  // v1.0.180 需求2：管理窗缺省起止=所点日格
+        CQtSchedMgrDlg dlg(pHost,iY,iM,iD);             // v1.0.178 需求2：类型全部
+        dlg.DoModal();
+    }
+    m_bSchedUiOpen=FALSE;
+    if(pHost) pHost->m_bCtxMenuOpen=FALSE;
+    Invalidate(FALSE);                                  // 增删改后刷新日格左上角计数红字（需求1）
+    PostMessage(WM_NULL);                                // TrackPopupMenu 收尾惯例
 }
 
 // ==================== 时钟区接线（v1.0.90 2026.11.01）====================
@@ -1813,24 +2463,49 @@ void CSysAreaWnd::ShowCalFlyout(){
 
 // 时钟区右键菜单（v1.0.90）：调整日期和时间/更改时区，ms-settings: 直达系统设置页
 //（SetForegroundWindow+m_bCtxMenuOpen+TPM_RETURNCMD+WM_NULL，与扬声器槽右键同口径）
+// v1.0.184：新增显示桌面/任务管理器两项（仅作用于日期时间区域，其余区域菜单不动）
+// v1.0.187：显示桌面/任务管理器置顶，下加分隔线与日期设置/时区分组（命令 ID 不变，仅 AppendMenu 顺序调整）
+// v1.0.207：末尾再加分隔线+「添加日程/查看日程」（与月历日格右键同名项同口径：编辑窗缺省=当天+当前时刻、
+// 管理窗缺省起止=当天；命令 ID 5/6 避开本菜单 1~4；m_bCtxMenuOpen 复位后移至分发后，日程模态窗在场期收缩挂起维持）
 void CSysAreaWnd::TrackClockMenu(CPoint a_pntScreen){
     CMenu menu;
     if(!menu.CreatePopupMenu()) return;
+    menu.AppendMenu(MF_STRING,3,QtLS(QT_TXT_SYS_SHOWDESKTOP));
+    menu.AppendMenu(MF_STRING,4,QtLS(QT_TXT_SYS_TASKMANAGER));
+    menu.AppendMenu(MF_SEPARATOR);                       // 分隔线：常用动作与系统设置分组（v1.0.187）
     menu.AppendMenu(MF_STRING,1,QtLS(QT_TXT_SYS_DATE_SETTINGS));
     menu.AppendMenu(MF_STRING,2,QtLS(QT_TXT_SYS_TIMEZONE));
+    menu.AppendMenu(MF_SEPARATOR);                       // 分隔线：系统设置与日程入口分组（v1.0.207）
+    menu.AppendMenu(MF_STRING,5,QtLS(QT_TXT_SCH_MENU_ADD));
+    menu.AppendMenu(MF_STRING,6,QtLS(QT_TXT_SCH_MENU_VIEW));
     if(m_pOwner){ m_pOwner->SetForegroundWindow(); m_pOwner->m_bCtxMenuOpen=TRUE; }   // 前台属主+收缩挂起（与窗口列表菜单同口径）
     int iCmd=menu.TrackPopupMenu(TPM_RETURNCMD|TPM_RIGHTBUTTON,a_pntScreen.x,a_pntScreen.y,this);
-    if(m_pOwner) m_pOwner->m_bCtxMenuOpen=FALSE;
     PostMessage(WM_NULL);                                // TrackPopupMenu 收尾惯例
     if(iCmd==1) ::ShellExecute(GetSafeHwnd(),_T("open"),_T("ms-settings:dateandtime"),NULL,NULL,SW_SHOWNORMAL);
     else if(iCmd==2) ::ShellExecute(GetSafeHwnd(),_T("open"),_T("ms-settings:timezone"),NULL,NULL,SW_SHOWNORMAL);
+    else if(iCmd==3){ if(m_pOwner) m_pOwner->LaunchToggleDesktop(); }   // 显示桌面：自实现切换（首点最小化全部普通窗口/再点还原；explorer 管线对本机提权窗口失效见 QuickToolDlg.cpp 7699 注释，CSysAreaWnd 为友元可直调 v1.0.186）
+    else if(iCmd==4) ::ShellExecute(GetSafeHwnd(),_T("open"),_T("taskmgr.exe"),NULL,NULL,SW_SHOWNORMAL);
+    else if(iCmd==5){                                    // 添加日程：缺省=当天+当前时刻（FR-5 同款，照抄 TrackDayMenu）
+        int iY=0,iM=0,iD=0,iH=0,iMi=0;
+        QtSchedNow(&iY,&iM,&iD,&iH,&iMi);
+        QT_SCHEDULE s; s.Reset(iY,iM,iD,iH,iMi);
+        CQtScheduleDlg dlg(s,FALSE,m_pOwner);            // owner=主对话框：主窗模态禁用，浮窗不会被 toggle/收缩收走
+        if(dlg.DoModal()==IDOK) g_theSched.AddItem(dlg.Result());
+    }else if(iCmd==6){                                   // 查看日程：管理窗缺省起止=当天（0 缺省口径同 v1.0.180）
+        CQtSchedMgrDlg dlg(m_pOwner);
+        dlg.DoModal();
+    }
+    if(m_pOwner) m_pOwner->m_bCtxMenuOpen=FALSE;         // 复位后移：日程模态窗在场期收缩挂起维持（同 TrackDayMenu 口径）
 }
 
 // 收起系统区全部弹出物：折叠托盘+音量弹出窗+月历浮窗（任务4；月历 v1.0.90）。收缩钩子
 //（ShrinkAtEdge）与 QuickTool 任意位置点击（PreTranslateMessage）两条收口路径共用
 //（无条件编译：两处调用点在 QuickToolDlg.cpp，x86 构建同样要链接）
 void CSysAreaWnd::CloseSysPopups(){
-    if(m_wndCalFlyout.GetSafeHwnd()) m_wndCalFlyout.DestroyWindow();   // v1.0.90 月历浮窗（公共区，x86 同在）
+    HideStartTip();                                    // v1.0.193：开始槽 tooltip 撤（主窗收缩期区带隐藏，tooltip 不得残留）
+    HideTrayTip();                                     // v1.0.199：托盘图标 tooltip 撤（同上）
+    // 日程菜单/编辑窗在场时不收月历（FR-4/FR-24）：编辑窗关闭后轮询恢复，下一次外部按下照常收
+    if(m_wndCalFlyout.GetSafeHwnd() && !m_wndCalFlyout.IsSchedUiOpen()) m_wndCalFlyout.DestroyWindow();   // v1.0.90 月历浮窗（公共区，x86 同在）
     if(m_wndStartMenu.GetSafeHwnd()) m_wndStartMenu.CloseMenu();       // v1.0.93 开始菜单（统一走 CloseMenu：SaveRect/焦点归还单点收口；幂等）
 #ifdef _WIN64
     CloseOverflowIfVisible();
@@ -1891,7 +2566,9 @@ BOOL CSysAreaWnd::IsPopupKeepClick(HWND a_hMsgWnd,UINT a_uMsg,LPARAM a_lParam){
 }
 
 void CSysAreaWnd::OnLButtonDown(UINT nFlags, CPoint point){
+    HideTrayTip();                                 // v1.0.199：按下即撤 tooltip（弹层不随点击残留，真托盘同语义）
     if(PtInStartSlot(point)){                        // v1.0.93 首判：开始槽 toggle 弹/收菜单（置于 HitClock 之前，槽在最左无重叠）
+        HideStartTip();                              // v1.0.193：按下即开窗瞬间撤 tooltip
         m_bStartPressed=TRUE;
         InvalidateRect(StartSlotRect(),FALSE);
         ShowStartMenu();
@@ -1907,7 +2584,13 @@ void CSysAreaWnd::OnLButtonDown(UINT nFlags, CPoint point){
     if(iHit==QT_HIT_CHEVRON){
         // 溢出展开：BM_CLICK 转发真实 chevron 按钮（内部即 DOWN+UP，与真钮同路径弹出/收起
         // 折叠托盘 NotifyIconOverflowWindow，任务4）
-        if(m_hChevron && ::IsWindow(m_hChevron)) ::PostMessage(m_hChevron,BM_CLICK,0,0);
+        if(m_hChevron && ::IsWindow(m_hChevron)){
+            ::PostMessage(m_hChevron,BM_CLICK,0,0);
+            // v1.0.203：面板一现身即把主窗沉到其下（15ms 快轮询，≤800ms 自停）——主窗每 200ms
+            // 重申 TOPMOST 会盖住用户刚点开的面板；等维护拍最长 200ms 才让位，肉眼可见一压
+            m_dwOverflowYieldTick=::GetTickCount();
+            SetTimer(QT_SYSAREA_OVFYIELD_TIMER,QT_SYSAREA_OVFYIELD_POLL_MS,NULL);
+        }
         return;
     }
     if(iHit==QT_HIT_POWER){ ForwardItemClick(m_itmPower,WM_LBUTTONDOWN,TRUE); return; }
@@ -1938,6 +2621,7 @@ void CSysAreaWnd::OnLButtonDblClk(UINT nFlags, CPoint point){
 }
 
 void CSysAreaWnd::OnRButtonDown(UINT nFlags, CPoint point){
+    HideTrayTip();                                 // v1.0.199：右键按下即撤 tooltip（语义在 UP，DOWN 仅收提示）
     // 右键语义在 UP（与系统托盘一致），DOWN 不转发
 }
 
@@ -1988,6 +2672,13 @@ void CSysAreaWnd::ShowStartMenu(){
     m_wndStartMenu.Open(rcSlot);
 }
 
+// 快速窗口打开期搜索池首建完成：透传现场刷新（v1.0.200 OnCatalogRebuilt 首填分支调；
+// 窗未建/未开幂等空操作——池换入后视图仍是空集，不刷新则列表空到下次开窗）
+void CSysAreaWnd::RefreshStartMenuData(){
+    if(m_wndStartMenu.GetSafeHwnd()==NULL || !m_wndStartMenu.IsOpen()) return;
+    m_wndStartMenu.RefreshData();
+}
+
 // 品牌蓝四格徽标三态自绘（C-9：亮=深蓝、暗=亮蓝双色对角；Hover 浅底圆角/按下深一档，FR-A4/AC-3）
 void CSysAreaWnd::DrawStartGlyph(CDC* a_pDC, CRect a_rc, BOOL a_bHover, BOOL a_bPressed){
     BOOL bDark=(g_eQtTheme==QT_THEME_DARK);
@@ -2030,7 +2721,7 @@ void CSysAreaWnd::DrawStartGlyph(CDC* a_pDC, CRect a_rc, BOOL a_bHover, BOOL a_b
     a_pDC->SelectObject(pOldBr);
 }
 
-// 悬停三态（FR-A4/AC-3）：变才重绘+TME_LEAVE 武装
+// 悬停三态（FR-A4/AC-3）：变才重绘+TME_LEAVE 武装；v1.0.193 开始槽进入/离开启停 Tooltip 延迟
 void CSysAreaWnd::OnMouseMove(UINT nFlags, CPoint point){
     UNREFERENCED_PARAMETER(nFlags);
     TRACKMOUSEEVENT tme={0};
@@ -2042,14 +2733,234 @@ void CSysAreaWnd::OnMouseMove(UINT nFlags, CPoint point){
     if(bHover!=m_bStartHover){
         m_bStartHover=bHover;
         InvalidateRect(StartSlotRect(),FALSE);       // 变才重绘（无闪烁/残留）
+        if(bHover) SetTimer(QT_SYSAREA_TIP_TIMER,QT_SYSAREA_TIP_DELAY_MS,NULL);   // 入槽：起悬停稳定计时（槽内移动不重启，稳定 400ms 即弹）
+        else       HideStartTip();                   // 出槽：撤 tooltip+停计时
     }
+    UpdateHover(point);                              // 其余槽位悬停高亮（v1.0.197；开始槽内 HoverCode 恒为 QT_HIT_NONE，不与三态交叠）
 }
 
-// 离窗：清开始槽悬停/按下态（TME_LEAVE 回执）
+// 离窗：清开始槽悬停/按下态（TME_LEAVE 回执）；并撤 Tooltip（v1.0.193）；清槽位悬停高亮（v1.0.197）；并撤托盘图标 Tooltip（v1.0.199）
 void CSysAreaWnd::OnMouseLeave(){
+    HideStartTip();
+    HideTrayTip();                                     // v1.0.199
     if(m_bStartHover || m_bStartPressed){
         m_bStartHover=FALSE;
         m_bStartPressed=FALSE;
         InvalidateRect(StartSlotRect(),FALSE);
     }
+    UpdateHover(CPoint(-1,-1));                      // 清槽位悬停高亮（v1.0.197；客户区外点=无目标，已无悬停则零动作）
+}
+
+// ==================== 槽位悬停高亮（v1.0.197 2026.12.09）====================
+// 托盘镜像/溢出钮/系统三联/时钟的悬停反馈：目标码复用各点击命中函数（悬停区=可点区，
+// 不出现「亮了点不动」），变才局部重绘；开始槽沿用自身 m_bStartHover 三态不在此列
+
+// 客户点→悬停目标码：特殊槽/镜像图标先行（x64），时钟兜底；全不命中=QT_HIT_NONE
+int CSysAreaWnd::HoverCode(CPoint a_pnt){
+#ifdef _WIN64
+    int iHit=HitSpecial(a_pnt);
+    if(iHit!=QT_HIT_NONE) return iHit;
+    int iItem=HitTrayItem(a_pnt);
+    if(iItem>=0) return QT_HIT_TRAY+iItem;
+#endif
+    return HitClock(a_pnt)?QT_HIT_CLOCK:QT_HIT_NONE;
+}
+
+// 悬停目标码→高亮矩形（绘制/局部重绘同源）：时钟=时钟区全高圆角条；图标槽=TrayCellRect
+CRect CSysAreaWnd::HoverRect(int a_iCode){
+    if(a_iCode==QT_HIT_NONE) return CRect(0,0,0,0);
+    CRect rc;
+    GetClientRect(&rc);
+    if(a_iCode==QT_HIT_CLOCK) return CRect(rc.right-m_iRsvW,rc.top,rc.right,rc.bottom);
+#ifdef _WIN64
+    if(a_iCode>=QT_HIT_TRAY){                        // 镜像图标：TrayCellPos 行主序几何同源（v1.0.198 两行）
+        int iIdx=a_iCode-QT_HIT_TRAY;
+        if(iIdx>=(int)m_aTray.GetSize() || iIdx>=TrayCapacity()) return CRect(0,0,0,0);   // 序号已越界（防御：集合变更后旧码残留）
+        int iX=0,iY=0;
+        TrayCellPos(iIdx,iX,iY);
+        return TrayCellRect(iX,iY);
+    }
+    int iCap=0,iChevX=-1,iPowX=-1,iNetX=-1,iVolX=-1;
+    CalcLayout(iCap,iChevX,iPowX,iNetX,iVolX);        // 槽位 x 与绘制/命中同源
+    int iX=-1;
+    if(a_iCode==QT_HIT_CHEVRON)      iX=iChevX;
+    else if(a_iCode==QT_HIT_POWER)   iX=iPowX;
+    else if(a_iCode==QT_HIT_NETWORK) iX=iNetX;
+    else if(a_iCode==QT_HIT_VOLUME)  iX=iVolX;
+    if(iX<0) return CRect(0,0,0,0);                  // 目标槽已缺席（如溢出钮断链）
+    return TrayCellRect(iX,(rc.Height()-16)/2);      // 右段槽位单行竖直居中（与 OnPaint iYIcon 同式）
+#else
+    return CRect(0,0,0,0);                           // Win32 构建：仅时钟有悬停高亮
+#endif
+}
+
+// 悬停目标码更新：变更才重绘——旧/新高亮矩形各失效一次（OnPaint 覆写式整幅成画，无残留）。
+// v1.0.199：换目标即撤旧目标的 Tooltip+停延迟，新目标有提示文本则重起 400ms 稳定延迟
+void CSysAreaWnd::UpdateHover(CPoint a_pnt){
+    int iHover=HoverCode(a_pnt);
+    if(iHover==m_iHover) return;
+    CRect rcOld=HoverRect(m_iHover);
+    m_iHover=iHover;
+    CRect rcNew=HoverRect(m_iHover);
+    if(!rcOld.IsRectEmpty()) InvalidateRect(rcOld,FALSE);
+    if(!rcNew.IsRectEmpty()) InvalidateRect(rcNew,FALSE);
+    HideTrayTip();                                    // v1.0.199：换目标撤旧 tooltip（幂等）
+    ArmTrayTip();                                     // v1.0.199：新目标有提示→重计延迟
+}
+
+// 按光标现位重算悬停：托盘集合增删后调用（镜像目标码=基值+序号，序号随增删漂移）。
+// 本窗不在光标下（离窗/被其它窗盖住/底部缩放放行带 HTTRANSPARENT 被 WindowFromPoint 跳过）
+// 一律按无悬停收
+void CSysAreaWnd::SyncHoverFromCursor(){
+    CPoint pnt(-1,-1);
+    ::GetCursorPos(&pnt);
+    if(::WindowFromPoint(pnt)!=GetSafeHwnd()){
+        UpdateHover(CPoint(-1,-1));
+        return;
+    }
+    ScreenToClient(&pnt);
+    UpdateHover(pnt);
+}
+
+// 悬停底：主题浅色圆角块（笔刷同色=描边无边痕，画法同 DrawStartGlyph 的 Hover 底）
+void CSysAreaWnd::DrawHoverBg(CDC* a_pDC, CRect a_rc){
+    COLORREF crBg=QtSysAreaHoverColor();
+    CPen penBg(PS_SOLID,1,crBg);
+    CBrush brBg(crBg);
+    CPen* pOldPen=a_pDC->SelectObject(&penBg);
+    CBrush* pOldBrush=a_pDC->SelectObject(&brBg);
+    a_pDC->RoundRect(a_rc,CPoint(5,5));
+    a_pDC->SelectObject(pOldPen);
+    a_pDC->SelectObject(pOldBrush);
+}
+
+// 开始槽 Tooltip 延迟到点（v1.0.193）：一次性计时器，到点若仍在槽上才弹
+void CSysAreaWnd::OnTimer(UINT_PTR nIDEvent){
+    if(nIDEvent==QT_SYSAREA_TIP_TIMER){
+        KillTimer(QT_SYSAREA_TIP_TIMER);
+        if(m_bStartHover && !m_bStartTipShown) ShowStartTip();
+        return;
+    }
+    if(nIDEvent==QT_SYSAREA_TRAYTIP_TIMER){           // 托盘图标 Tooltip 延迟到点（v1.0.199）
+        KillTimer(QT_SYSAREA_TRAYTIP_TIMER);
+        if(!m_bTrayTipShown) ShowTrayTip();
+        return;
+    }
+    if(nIDEvent==QT_SYSAREA_OVFYIELD_TIMER){          // v1.0.203 折叠托盘面板现身即让位
+        HWND hHost=(m_pOwner)?m_pOwner->GetSafeHwnd():NULL;
+        // 面板已现身（本拍沉窗后停）或超时仍未现身（断链/UIPI 拒/本次点击为收起）即停轮询
+        if((hHost && QtTrayOverflowWnd()!=NULL) || ::GetTickCount()-m_dwOverflowYieldTick>=QT_SYSAREA_OVFYIELD_MAX_MS)
+            KillTimer(QT_SYSAREA_OVFYIELD_TIMER);
+        if(hHost) QtYieldToTrayOverflow(hHost,_T("CHEVRON"));   // 面板未现身=无操作
+        return;
+    }
+    CWnd::OnTimer(nIDEvent);
+}
+
+// 弹开始槽 tooltip（v1.0.193）：tracking 直显（无悬停判定门槛，与 StartMenu 同款）；
+// 文本现取 QtLS 保语言即时；锚=槽上方左对齐（放不下→槽下方→夹屏）
+void CSysAreaWnd::ShowStartTip(){
+    if(!m_tipStart.GetSafeHwnd() || m_bStartTipShown) return;
+    CString sTip=QtLS(QT_TXT_SM_TITLE);              // 「快速窗口/Quick Window」双语现取
+    if(sTip.IsEmpty()) return;
+    int iCopy=sTip.GetLength();
+    if(iCopy>(int)(_countof(m_szStartTip)-1)) iCopy=(int)(_countof(m_szStartTip)-1);
+    if(iCopy>0) memcpy(m_szStartTip,(LPCTSTR)sTip,iCopy*sizeof(TCHAR));
+    m_szStartTip[iCopy]=_T('\0');
+    m_tiStart.lpszText=m_szStartTip;
+    m_tipStart.SendMessage(TTM_UPDATETIPTEXT,0,(LPARAM)&m_tiStart);
+    CRect rcSlot=StartSlotRect();
+    ClientToScreen(&rcSlot);                         // 锚=槽屏幕矩形
+    m_tipStart.SendMessage(TTM_TRACKPOSITION,0,MAKELPARAM(rcSlot.left,rcSlot.top-24));   // 先激活再量尺寸（首显前窗体未建，预定位即可）
+    m_tipStart.SendMessage(TTM_TRACKACTIVATE,TRUE,(LPARAM)&m_tiStart);
+    m_bStartTipShown=TRUE;
+    CRect rcTip;
+    m_tipStart.GetWindowRect(&rcTip);
+    int iX=rcSlot.left;
+    int iY=rcSlot.top-rcTip.Height()-6;              // 槽上方 6px
+    int iScrnW=::GetSystemMetrics(SM_CXSCREEN);
+    int iScrnH=::GetSystemMetrics(SM_CYSCREEN);
+    if(iY<4) iY=rcSlot.bottom+6;                     // 上方贴顶→槽下方
+    if(iX+rcTip.Width()>iScrnW-4) iX=iScrnW-4-rcTip.Width();
+    if(iX<4) iX=4;
+    if(iY+rcTip.Height()>iScrnH-4) iY=iScrnH-4-rcTip.Height();
+    if(iY<4) iY=4;
+    m_tipStart.SendMessage(TTM_TRACKPOSITION,0,MAKELPARAM(iX,iY));
+}
+
+// 撤开始槽 tooltip+停悬停延迟（v1.0.193）：离窗/出槽/按下/收口统一入口，幂等
+void CSysAreaWnd::HideStartTip(){
+    KillTimer(QT_SYSAREA_TIP_TIMER);
+    if(!m_tipStart.GetSafeHwnd() || !m_bStartTipShown) return;
+    m_tiStart.lpszText=m_szStartTip;
+    m_tipStart.SendMessage(TTM_TRACKACTIVATE,FALSE,(LPARAM)&m_tiStart);
+    m_bStartTipShown=FALSE;
+}
+
+// ==================== 托盘图标 Tooltip（v1.0.199 2026.12.10）====================
+// 用户需求：托盘图标像系统托盘一样显示 Tooltip。文本=TBBUTTON.iString 跨进程读（Sweep
+// 期入 QT_TRAY_ITEM.szTip，与任务栏悬停提示逐字同源，探针实证 2026-12-10）；显示走
+// tracking tooltip 直显（仿开始槽 v1.0.193 先例：TTF_TRACK|TTF_ABSOLUTE+固定缓冲防悬空，
+// 400ms 悬停稳定延迟与开始槽/月历日格同口径）；目标=镜像图标/电源/无线网/扬声器
+//（溢出钮/时钟非托盘图标不在列）。锚=图标上方居中（放不下→下方→夹屏）
+
+// 现悬停目标是否有 Tooltip → 起 400ms 稳定延迟（换目标/集合变更后统一由 UpdateHover 与
+// SweepTray 调用；Win32 构建镜像段编译期禁用，HoverCode 不产这些码，零动作）
+void CSysAreaWnd::ArmTrayTip(){
+#ifdef _WIN64
+    if(m_iHover>=QT_HIT_TRAY || m_iHover==QT_HIT_POWER
+        || m_iHover==QT_HIT_NETWORK || m_iHover==QT_HIT_VOLUME)
+        SetTimer(QT_SYSAREA_TRAYTIP_TIMER,QT_SYSAREA_TIP_DELAY_MS,NULL);
+#endif
+}
+
+// 延迟到点弹托盘图标 tooltip：按 m_iHover 现值取条目（m_iHover 每次移动/离窗/集合变更均
+// 同步维护=唯一依据，与开始槽 m_bStartHover 同口径，不做光标现位复核——真光标查询会拦下
+// 消息级合成的悬停驱动）；szTip 空=宿主未注册提示（Shell_NotifyIcon 无 NIF_TIP）不弹
+void CSysAreaWnd::ShowTrayTip(){
+    if(!m_tipTray.GetSafeHwnd() || m_bTrayTipShown) return;
+#ifdef _WIN64
+    const QT_TRAY_ITEM* pItm=NULL;
+    if(m_iHover==QT_HIT_POWER)        pItm=&m_itmPower;
+    else if(m_iHover==QT_HIT_NETWORK) pItm=&m_itmNet;
+    else if(m_iHover==QT_HIT_VOLUME)  pItm=&m_itmVol;
+    else if(m_iHover>=QT_HIT_TRAY){
+        int iIdx=m_iHover-QT_HIT_TRAY;
+        if(iIdx>=(int)m_aTray.GetSize()) return;
+        pItm=&m_aTray[iIdx];
+    }else return;
+    if(!pItm || !pItm->szTip[0]) return;              // 无提示文本：不弹（与真托盘空 tip 同表现）
+    int iCopy=(int)_tcslen(pItm->szTip);
+    if(iCopy>128) iCopy=128;
+    if(iCopy>0) memcpy(m_szTrayTip,pItm->szTip,iCopy*sizeof(TCHAR));
+    m_szTrayTip[iCopy]=_T('\0');
+    m_tiTray.lpszText=m_szTrayTip;
+    m_tipTray.SendMessage(TTM_UPDATETIPTEXT,0,(LPARAM)&m_tiTray);
+    CRect rcIcon=HoverRect(m_iHover);                 // 高亮框=锚（图标中心 20px 方块，几何同源）
+    ClientToScreen(&rcIcon);
+    m_tipTray.SendMessage(TTM_TRACKPOSITION,0,MAKELPARAM(rcIcon.left,rcIcon.top-24));   // 先激活再量尺寸（首显前窗体未建，预定位即可）
+    m_tipTray.SendMessage(TTM_TRACKACTIVATE,TRUE,(LPARAM)&m_tiTray);
+    m_bTrayTipShown=TRUE;
+    CRect rcTip;
+    m_tipTray.GetWindowRect(&rcTip);
+    int iX=rcIcon.left+(rcIcon.Width()-rcTip.Width())/2;   // 图标上方水平居中
+    int iY=rcIcon.top-rcTip.Height()-6;
+    int iScrnW=::GetSystemMetrics(SM_CXSCREEN);
+    int iScrnH=::GetSystemMetrics(SM_CYSCREEN);
+    if(iY<4) iY=rcIcon.bottom+6;                     // 上方贴顶→图标下方
+    if(iX+rcTip.Width()>iScrnW-4) iX=iScrnW-4-rcTip.Width();
+    if(iX<4) iX=4;
+    if(iY+rcTip.Height()>iScrnH-4) iY=iScrnH-4-rcTip.Height();
+    if(iY<4) iY=4;
+    m_tipTray.SendMessage(TTM_TRACKPOSITION,0,MAKELPARAM(iX,iY));
+#endif
+}
+
+// 撤托盘图标 tooltip+停悬停延迟（v1.0.199）：离窗/换目标/按下/托盘集合变更/收口统一入口，幂等
+void CSysAreaWnd::HideTrayTip(){
+    KillTimer(QT_SYSAREA_TRAYTIP_TIMER);
+    if(!m_tipTray.GetSafeHwnd() || !m_bTrayTipShown) return;
+    m_tiTray.lpszText=m_szTrayTip;
+    m_tipTray.SendMessage(TTM_TRACKACTIVATE,FALSE,(LPARAM)&m_tiTray);
+    m_bTrayTipShown=FALSE;
 }

@@ -121,8 +121,14 @@ void CEdgeBarWnd::EnsureTopmost(BOOL a_bAllow){
     // 在场）边条重申带顶可能盖到被拖到屏缘的候选窗——重申两处停火；下方检测/计败/
     // 取证/压制链照常（遮挡方取证黑名单已挡输入法族窗，不会误压候选窗）
     BOOL bIme=QtImeHoldAbove(m_hWnd,NULL) || QtImeSoftHold();
+    // v1.0.203 折叠托盘面板让位（同主窗 EnsureMainTopmost）：面板（explorer 的 TOPMOST
+    // NotifyIconOverflowWindow）在场期间边条不补位/不重申带顶（任务栏纵贴同侧时会压住面板
+    // 边缘 6px），并沉到其下；下方检测/计败照常（面板本身已经 QtFindCoveringWnd 跳过，
+    // 不会被选为压制对象）；第三方遮挡方的对抗压制照常，仅压制后的带顶重申让位
+    BOOL bOvf=(QtTrayOverflowWnd()!=NULL);
+    if(bOvf) QtYieldToTrayOverflow(m_hWnd,_T("EDGE-TOP"));
     BOOL bTop=(GetExStyle()&WS_EX_TOPMOST)!=0;
-    if(a_bAllow && !bTop && !bIme) SetWindowPos(&wndTopMost,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+    if(a_bAllow && !bTop && !bIme && !bOvf) SetWindowPos(&wndTopMost,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
     else if(!a_bAllow && bTop){
         SetWindowPos(&wndNoTopMost,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
         m_iCoverStreak=0;                             // 让位期遮挡计数无意义，复位
@@ -131,7 +137,7 @@ void CEdgeBarWnd::EnsureTopmost(BOOL a_bAllow){
         // v1.0.104 每拍无条件重申 HWND_TOPMOST（同主窗）：不再以遮挡实测为触发条件——
         // IsCoveredByForeign 对无激活工具窗/穿透层有检测盲区，任务栏式每拍直接插回带顶
         // v1.0.111：输入法让位拍跳过重申（下方检测/压制照常）
-        if(!bIme) SetWindowPos(&wndTopMost,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        if(!bIme && !bOvf) SetWindowPos(&wndTopMost,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
         HWND hOff=QtFindCoveringWnd(m_hWnd,2,2);
         if(hOff){
             if(m_iCoverStreak<250) m_iCoverStreak++;  // 防长期累加回绕
@@ -145,7 +151,7 @@ void CEdgeBarWnd::EnsureTopmost(BOOL a_bAllow){
                 DWORD dwNow=::GetTickCount();
                 if(dwNow-g_dwEdgeSuppressTick>=300){
                     g_dwEdgeSuppressTick=dwNow;
-                    if(QtSuppressCoverWnd(m_hWnd,hOff,_T("EDGE-TOP")))
+                    if(QtSuppressCoverWnd(m_hWnd,hOff,_T("EDGE-TOP")) && !bOvf)   // v1.0.203 面板在场：压制后不重申带顶（已沉在其下）
                         SetWindowPos(&wndTopMost,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
                 }
             }

@@ -48,6 +48,7 @@ protected:
     afx_msg void OnLButtonUp(UINT nFlags, CPoint point);
     afx_msg void OnTimer(UINT_PTR nIDEvent);
     afx_msg void OnNMCustomdraw(NMHDR* pNMHDR, LRESULT* pResult);   // 暗主题文字/底色自绘 2026.10.22
+    afx_msg void OnInitMenuPopup(CMenu* pPopupMenu, UINT nIndex, BOOL bSysMenu); // v1.0.169 右键菜单 owner=本控件：「最近打开」懒填充（对齐 CMyIconListCtrl v1.0.160 实机已验证形态）
     afx_msg BOOL OnEraseBkgnd(CDC* pDC);                            // 暗主题背景 2026.10.22
     void UpdateDropTarget(CPoint point);        // 更新拖放目标检测与高亮
     void EndDrag(BOOL bDrop);
@@ -108,6 +109,7 @@ protected:
     afx_msg void OnRclick(NMHDR* pNMHDR, LRESULT* pResult);
     afx_msg void OnDropFiles(HDROP hDropInfo);          // 经典拖放兜底：加到图标区 2026.10.20
     afx_msg UINT OnGetDlgCode();
+    afx_msg void OnInitMenuPopup(CMenu* pPopupMenu, UINT nIndex, BOOL bSysMenu); // v1.0.160 右键菜单 owner=本控件：委托主对话框填「最近打开」
     DECLARE_MESSAGE_MAP()
 };
 
@@ -164,6 +166,7 @@ protected:
     HWND    RowHwnd(int a_iRow) const;                  // 显示行 → 代表 hwnd（组行=组首；越界 NULL）2026.10.30
     int     HitNearestRow(CPoint a_pnt);                // 客户点按 y 吸附可见行（行空白段右键兜底，任务5）2026.10.31
     CString WndExeKey(HWND a_hWnd);                     // hwnd→exe 全路径小写（带会话缓存，失败空）2026.10.30
+    int  SortedInsertIndex(HWND a_hWnd);                // 新窗双键（进程名→窗口名）排序插入位次（手动序未固化时用）2026.12.01
     void AutoSortByProcessName();                       // 右键自动排序：按进程名升序重排稳定序并落盘 2026.11.25
     void ShowJumpListDlg(HWND a_hRep, const CString& a_sExe, const std::vector<QT_JUMP_ITEM>& a_aJump, BOOL a_bOpenMode);  // 右键「最近打开的文件」列表窗（a_bOpenMode=双击打开；FALSE=定位）2026.11.26
     BOOL JumpCacheValid(const CString& a_sExe);          // Jump List 会话缓存有效性（键=exe，30s）2026.11.26
@@ -199,8 +202,9 @@ protected:
     CFont      m_ftList;                                // 11pt 列表字体（界面新代码缺省）
     HWND       m_hLastFore;                             // 上次同步时的前台窗口快照（无变化零流量 2026.10.28）
     int        m_iForeIdx;                              // 前台窗口行索引（选择带纯自绘，零 LVM 状态消息）2026.10.28
-    CArray<HWND,HWND> m_aOrder;                         // 稳定序记忆（hwnd 首见位次；新窗追加、关闭压缩）2026.10.28
+    CArray<HWND,HWND> m_aOrder;                         // 稳定序记忆（hwnd 首见位次；新窗双键插入/手动序固化后追加尾、关闭压缩）2026.10.28/12.01
     BOOL       m_bOrderDirty;                           // 顺序有变待落盘 2026.10.28
+    BOOL       m_bManualOrder;                          // 用户拖拽调整过顺序=固化（新窗只追加尾，自动逻辑不再动序）[WndList]Manual 持久化 2026.12.01
     BOOL       m_bDragging;                             // 行内拖拽进行中 2026.10.28
     int        m_iDragItem;                             // 被拖行索引 2026.10.28
     int        m_iDropIndex;                            // 悬停落位行索引（-1 无效）2026.10.28
@@ -223,6 +227,7 @@ protected:
     CStringArray m_aRecentCache;                        // Recent 缓存结果 2026.10.30
     HWND       m_hJumpRep;                              // 「打开」子菜单懒填充采集上下文：代表窗口 2026.11.26
     CString    m_sJumpExe;                              // 同上：exe 全路径（空=本行不采集）2026.11.26
+    HMENU      m_hJumpMenu;                             // v1.0.158「最近打开」子菜单 HMENU（懒填充判据，TrackPopupMenu 返回即清空）2026.11.28
     CString    m_sJumpKey;                              // Jump List 缓存键（exe 全路径）2026.11.26
     DWORD      m_dwJumpTick;                            // Jump List 缓存时刻（30s）2026.11.26
     std::vector<QT_JUMP_ITEM> m_aJumpCache;             // Jump List 缓存结果（读取器输出序=时间倒序）2026.11.26
@@ -288,6 +293,7 @@ friend CMyIconListCtrl;                                 // 图标区访问内部
 friend CMyIconDropTarget;                               // 2026.10.20
 friend CMyWndListCtrl;                                  // 窗口列表点击调用 ForceWindowForeground 2026.10.27
 friend class CSysAreaWnd;                               // 系统区槽右键菜单读写 m_bCtxMenuOpen 收缩守卫 2026.10.31
+friend class CCalFlyoutWnd;                             // 月历日格日程菜单/编辑窗弹出期读写 m_bCtxMenuOpen 收缩守卫 2026.12.02 v1.0.174
 protected:                           
     void LoadConfig();
     void SaveConfig();
@@ -359,6 +365,10 @@ protected:
     BOOL IsStickRight();                                    // 窗口是否吸附在屏幕右缘（决定图标区在左还是在右）
     int GetStickEdge();                                     // 贴边判定：-1=贴左缘 1=贴右缘 0=未贴（收缩/唤出方向用）2026.10.22
     void ShowIconMenu(int a_iGroup,int a_iIndex,CPoint a_pntClient);  // 图标区右键菜单（含分组管理项）
+    void EnsureIconJumpCollected();                         // 图标区「最近打开」缓存采集（exe 键 30s）v1.0.159
+    void IconJumpInitMenuPopup(CMenu* pPopupMenu, UINT nIndex, BOOL bSysMenu); // 「最近打开」子菜单懒填充（图标列表控件 WM_INITMENUPOPUP 委托）v1.0.160
+    afx_msg void OnIconJumpMore();                          // 图标区「更多 ...」全量选择窗 v1.0.159
+    afx_msg void OnIconJumpItem(UINT a_nID);                // 图标区「最近打开」条目打开 v1.0.159
     void RebuildGroupItems(QT_ICON_GROUP* a_pGroup);        // 按数据数组重建分组列表项 2026.10.26
     static LRESULT CALLBACK IconSplitterProc(HWND a_hWnd, UINT a_uMsg, WPARAM a_wParam, LPARAM a_lParam); // 分隔条窗口过程
     static LRESULT CALLBACK TreeVSplitterProc(HWND a_hWnd,UINT a_uMsg,WPARAM a_wParam,LPARAM a_lParam); // 树↔窗口列表竖分隔条窗口过程 2026.10.27
@@ -367,6 +377,11 @@ protected:
     void ToggleWndListCollapsed();                          // 分隔条箭头点击切换窗口列表折叠态+持久化（折叠=列表藏且刷新冻结）2026.11.22
     int                 m_iIconMouseItem;                   // 图标区右键所在项索引 2026.10.20
     int                 m_iIconMouseGroup;                  // 图标区右键所在分组索引 2026.10.26
+    HMENU               m_hIconJumpMenu;                    // 图标区「最近打开」子菜单 HMENU（懒填充判据）v1.0.159
+    CString             m_sIconJumpExe;                     // 图标区右键 lnk 解析出的目标 exe（空=本项无子菜单）v1.0.159
+    CString             m_sIconJumpKey;                     // 图标区 Jump List 缓存键（exe 全路径）v1.0.159
+    DWORD               m_dwIconJumpTick;                   // 图标区 Jump List 缓存时刻（30s）v1.0.159
+    std::vector<QT_JUMP_ITEM> m_aIconJumpCache;             // 图标区 Jump List 缓存结果 v1.0.159
     BOOL                m_bIconRight;                       // 图标区当前是否在右侧（镜像布局）2026.10.20
     CPoint              m_pntSplitLast;                     // 分隔条拖动的上一次鼠标屏幕坐标 2026.10.20
     int                 m_iGroupDragIdx;                    // 正在拖动高度的分组索引（-1 无）2026.10.26
@@ -395,7 +410,7 @@ public:
     void AddTreeItemToIconBar(CString a_sFilePath,int a_iGroup);  // 树节点拖放到分组：加入高频图标区（复用拖入逻辑）2026.10.26
     BOOL HitTreeFolderDrop(CPoint a_pntScreen,HTREEITEM& a_rhFolder);     // 屏幕点命中树内文件夹节点（图标拖入树的目标探测）2026.10.27
     void SetTreeDropHighlight(HTREEITEM a_hFolder);         // 树拖放目标高亮（TVIS_SELECTED；换目标先清旧，NULL 全清）2026.10.27
-    void MoveIconItemToTree(int a_iGroup,int a_iIndex,HTREEITEM a_hFolder); // 图标项移动到树文件夹（反向拖放：移 .lnk 并刷新树）2026.10.27
+    void CopyIconItemToTree(int a_iGroup,int a_iIndex,HTREEITEM a_hFolder); // 图标项复制到树文件夹（复制语义：原件不删；v1.0.167 落点名=目标可执行文件文件名）2026.10.27/11.30
 
 // 对话框数据
 #ifdef AFX_DESIGN_TIME
@@ -442,6 +457,7 @@ protected:
     int                 m_iCoverStreak;     // 展开期主窗带内顶回连续失败拍数（≥3 时组合拳限频 600→300ms 收紧）2026.11.04 v1.0.101
     int                 m_iCoverCalm;       // 遮挡压制快拍(timer 5)连续无遮挡拍数（≥10 回收快拍回常态 200ms 拍）v1.0.104
     BOOL                m_bCoverFast;       // 遮挡压制快拍已布防（arm/disarm 日志只记沿）v1.0.104
+    BOOL                m_bPoolPrewarm;     // 搜索池空闲维护拍(timer 4)已过首拍（首拍=启动预建，随后转 30s 周期静默重建）v1.0.188
     BOOL                m_bAboutOpen;       // 关于窗模态打开中：门把手/边条唤出链全部挂起（防模态死锁）2026.10.29
     BOOL                m_bDesktopShown;    // 处于"显示桌面"态（再点图标按清单还原被压窗口）2026.10.30
     CArray<HWND,HWND>   m_aShownDesktopHwnds; // 显示桌面时被压下的窗口句柄清单 2026.10.30
@@ -496,6 +512,7 @@ public:
     void SyncFlashUI();                                 // 闪烁任务→边条图标条+窗口列表行高亮双面同步（每拍喂，内部零流量判同）2026.11.24
     LRESULT OnSelfPunchTest(WPARAM a_wParam, LPARAM a_lParam);  // 前台拳节流自测钩子（参数 a_ 前缀 FR-6.13）：外部 post WM_APP+310（wParam=次数，缺省 5）以「出拳→还原前台」连击 ForceWindowForeground，供 PUNCH/PUNCH-SKIP 日志取证；QTL_selftest.flag 无则零操作 2026.11.03
     LRESULT OnStartupPrivilegeCheck(WPARAM a_wParam, LPARAM a_lParam);  // 启动期低完整性检测→询问提权重启/告知无法写入（WM_APP+311；参数 a_ 前缀 FR-6.13）：自身 IL 低于 MEDIUM 才提示，拒绝/失败持久化 StartupElevateDeclined 2026.11.17
+    LRESULT OnCatalogRebuilt(WPARAM a_wParam, LPARAM a_lParam);  // 搜索池后台重建完成收线换池（QT_WM_CATALOG_REBUILT；参数 a_ 前缀 FR-6.13）：菜单/拖放/快速窗口可见期不换池保持 pending 下拍重试 v1.0.193
     BOOL ExpandAtEdge(int a_iX,int a_iY,int a_iW,int a_iH); // 贴边唤出展开（FALSE=防振荡闸拦下未唤出）：原子显示+TOPMOST→可见补提→激活组合拳→遮挡校验重试（全屏让位）2026.10.23
     void EnsureMainTopmost(BOOL a_bAllow);  // 展开期主窗置顶维护（状态不符才动窗口）2026.10.23
     BOOL IsCoveredAbove();                 // 主窗上方是否有其它进程可见窗口遮挡（唤出校验/维护用，只信实测不信 API 返回值）2026.10.23
@@ -528,6 +545,7 @@ public:
     afx_msg void OnPopmenuIconDelete();                     // 图标区右键删除 2026.10.20
     afx_msg void OnPopmenuIconOpenFolder();                 // 图标区右键打开目标位置 2026.10.20
     afx_msg void OnPopmenuIconProperty();                   // 图标区右键修改属性（目标/路径/图标）2026.10.21
+    afx_msg void OnPopmenuIconCopyPath();                   // 图标区右键复制路径（.lnk 指向的目标文件路径）2026.12.09
     afx_msg void OnPopmenuGrpAdd();                         // 图标区分组右键：添加分组 2026.10.26
     afx_msg void OnPopmenuGrpRename();                      // 图标区分组右键：重命名分组 2026.10.26
     afx_msg void OnPopmenuGrpDelete();                      // 图标区分组右键：删除分组 2026.10.26
@@ -536,6 +554,7 @@ public:
     afx_msg void OnMenuThemeLight();    // 选择主题：亮主题（切换界面主题+持久化）
     afx_msg void OnMenuThemeDark();     // 选择主题：暗主题（切换界面主题+持久化）
     afx_msg void OnMenuSettings();      // 功能菜单：设置页（开机自动启动）2026.11.03
+    afx_msg void OnInitMenuPopup(CMenu* pPopupMenu, UINT nIndex, BOOL bSysMenu); // v1.0.164 树右键「最近打开」懒填充（弹出 owner=主对话框，委托图标区填充链）
     //afx_msg void OnEnterMenuLoop(BOOL bIsTrackPopupMenu);
     //afx_msg void OnExitMenuLoop(BOOL bIsTrackPopupMenu);
 };

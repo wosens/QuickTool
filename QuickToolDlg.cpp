@@ -16,6 +16,7 @@
 #include <stdio.h>          // EdgeLog 文件日志（FILE/_tfopen_s/_vftprintf_s）2026.10.28
 #include "StartCatalog.h" // 开始菜单数据层 g_theCatalog（埋点/预建/落盘，v1.0.93）2026.11.02
 #include "JumpListReader.h" // Jump List 最近打开读取/上报（任务栏右键同源数据，v1.0.150）2026.11.26
+#include "ScheduleMgr.h"    // 月历日程数据层 g_theSched（Load/Tick/StopAlarm，v1.0.174）
 #include <imm.h>          // ImmGetContext/ImmGetCompositionStringW：输入法组合串在场判定（IME 让位闸第二补面 v1.0.109）2026.11.05
 #pragma comment(lib,"imm32.lib")
 
@@ -151,7 +152,7 @@ static const LPCTSTR g_aQtTxtZh[QT_TXT_COUNT]={
     _T("管理目录(&M)"),_T("选择语言"),_T("English"),_T("简体中文"),_T("选择主题"),_T("亮主题"),_T("暗主题"),
     _T("关于(&A)"),_T("退出(&X)"),
     _T("添加文件(&A)"),_T("添加文件夹(&F)"),_T("创建文件夹"),_T("删除(&D)"),_T("改名"),_T("复制路径"),_T("复制文件名"),_T("刷新(&R)"),
-    _T("打开文件所在位置"),_T("打开快捷键所指向的位置"),
+    _T("打开文件所在位置"),_T("打开目标所在位置"),   // 后者 v1.0.206 统一命名（原「打开快捷键所指向的位置」）
     _T("打开目标所在位置"),_T("修改属性(&P)..."),_T("从图标区删除(&D)"),
     _T("确定要从图标区删除 \"%s\" 吗？（不删除原文件）"),_T("确定要删除 \"%s\" 吗？"),
     _T("打开属性对话框失败！"),_T("该文件已存在！"),_T("该文件夹已存在！"),_T("创建文件夹失败！"),
@@ -170,7 +171,7 @@ _T("周日"),_T("周一"),_T("周二"),_T("周三"),_T("周四"),_T("周五"),_T
 _T("未发现无线网络"),_T("无线服务未启用"),_T("已连接"),_T("+ 还有 %d 个网络"),_T("网络安全密钥"),_T("密钥不能为空"),
 _T("调整日期和时间(&D)..."),_T("更改时区(&Z)..."),_T("今天"),
 _T("日"),_T("一"),_T("二"),_T("三"),_T("四"),_T("五"),_T("六"),
-_T("打开程序所在位置"),_T("复制路径"),_T("自动排序"),
+_T("打开目标所在位置"),_T("复制路径"),_T("自动排序"),   // 首项 v1.0.206 统一命名（原「打开程序所在位置」）
 _T("搜索程序"),_T("未找到匹配的程序"),
 _T("控制面板"),_T("设置"),_T("注销"),_T("关机"),
 _T("确定要注销当前用户吗？"),_T("确定要关闭计算机吗？"),
@@ -181,20 +182,56 @@ _T("删除(&D)"),_T("清空(&C)"),_T("确定要清空全部历史记录吗？"),
 _T("该目标的图标已存在于分组「%s」中，未重复添加。"),
 _T("当前正以低权限（Low 完整性）运行，本程序及其启动的程序都可能无法写入文件。\n是否提升权限后重新启动？"),
 _T("无法提升权限，本程序将继续以低权限运行：\n本程序及其启动的程序可能无法写入文件。"),
-_T("最近打开的文件(&J)..."),
 _T("最近打开的文件 - %s"),_T("文件"),_T("打开时间"),_T("来源"),_T("自动记录"),
 _T("该进程暂无最近打开记录。"),
 _T("双击条目用资源管理器定位文件"),
-_T("打开"),
 _T("更多 ..."),_T("双击打开该文件"),
 _T("鼠标离开后自动折叠延时(毫秒)"),
+_T("最近打开"),
+_T("该进程暂无最近打开记录"),
+_T("复制文件失败！"),
+// ---- 月历日程/提醒（v1.0.174）----
+_T("添加日程(&A)"),_T("修改日程(&E)"),_T("删除日程(&D)"),
+_T("新建日程"),_T("修改日程"),
+_T("类型"),_T("日程"),_T("生日"),_T("纪念日"),_T("倒数日"),
+_T("提醒时间"),_T("日期"),_T("时间"),
+_T("重复"),_T("不重复"),_T("每天"),_T("周一到周五"),_T("每周"),_T("周末"),_T("每月"),_T("每年"),_T("自定义"),
+_T("频率"),_T("天"),_T("周"),_T("月"),_T("年"),
+_T("每"),
+_T("结束重复"),_T("永不重复"),_T("时间"),_T("次数"),
+_T("提醒设置"),_T("提醒"),_T("开始时"),_T("5 分钟前"),_T("10 分钟前"),_T("15 分钟前"),_T("30 分钟前"),_T("1 小时前"),_T("1 天前"),_T("2 天前"),_T("1 周前"),_T("自定义"),
+_T("天"),_T("小时"),_T("分钟"),
+_T("闹钟提醒"),_T("到点播放闹铃"),
+_T("备注"),
+_T("自定义重复请至少勾选一项"),_T("结束日期须晚于提醒日期"),
+_T("确定要删除该日程吗？\n%s"),
+_T("关闭"),_T("点击本窗口任意处关闭"),
+// ---- 日程摘要区（v1.0.175，与枚举同步尾插）----
+_T("提示"),
+_T("每个"),_T("的"),_T("、"),_T("，"),
+_T("%d 日"),_T("%d 月"),_T("每 %d 天"),
+_T("重复次数 %d 次"),_T("直到 %04d.%02d.%02d 日"),_T("永不结束"),_T("+闹铃"),
+_T("%d年%d月%d日 %s"),
+// ---- 日程管理窗（v1.0.178，与枚举同步尾插）----
+_T("查看日程(&V)..."),
+_T("日程管理"),
+_T("全部"),_T("全部"),
+_T("前一天"),_T("今天"),_T("后一天"),_T("本周"),_T("上月"),_T("本月"),_T("下月"),
+_T("开始日期"),_T("结束日期"),_T("触发条件"),_T("结束条件"),_T("重复次数"),
+_T("编辑日程(&E)..."),
+_T("删除日程"),
+_T("仅删除本次活动"),_T("删除此活动和将来的活动"),_T("删除所有活动"),
+_T("请选择删除方式"),
+_T("显示桌面"),_T("任务管理器"),   // 时钟区右键（2026.12.08 尾插：与枚举末尾同序）
+_T("复制路径"),                    // 图标区右键：复制路径（2026.12.09 尾插：与枚举末尾同序）
+_T("打开目标所在位置(&O)"),_T("复制路径(&P)"),   // 快速窗口搜索列表右键（2026.12.15 尾插：与枚举末尾同序）
 };
 static const LPCTSTR g_aQtTxtEn[QT_TXT_COUNT]={
     _T("Menu"),_T("Help"),_T("Drag to move · Drag edges to resize"),
     _T("Manage Folders(&M)"),_T("Language"),_T("English"),_T("简体中文"),_T("Theme"),_T("Light"),_T("Dark"),
     _T("About(&A)"),_T("Exit(&X)"),
     _T("Add File(&A)"),_T("Add Folder(&F)"),_T("New Folder"),_T("Delete(&D)"),_T("Rename"),_T("Copy Path"),_T("Copy File Name"),_T("Refresh(&R)"),
-    _T("Open File Location"),_T("Open Shortcut Target"),
+    _T("Open File Location"),_T("Open Target Location"),   // 后者 v1.0.206 统一命名（原 "Open Shortcut Target"）
     _T("Open Target Location"),_T("Properties(&P)..."),_T("Remove from Icon Bar(&D)"),
     _T("Delete \"%s\" from the icon bar? (original file is kept)"),_T("Delete \"%s\"?"),
     _T("Failed to open the properties dialog!"),_T("File already exists!"),_T("Folder already exists!"),_T("Failed to create the folder!"),
@@ -213,7 +250,7 @@ _T("Sun"),_T("Mon"),_T("Tue"),_T("Wed"),_T("Thu"),_T("Fri"),_T("Sat"),
 _T("No wireless networks found"),_T("Wireless service is not running"),_T("Connected"),_T("+ %d more networks"),_T("Network security key"),_T("The key cannot be empty"),
 _T("Adjust date and time(&D)..."),_T("Change time zone(&Z)..."),_T("Today"),
 _T("S"),_T("M"),_T("T"),_T("W"),_T("T"),_T("F"),_T("S"),
-_T("Open Program Location"),_T("Copy Path"),_T("Auto Sort"),
+_T("Open Target Location"),_T("Copy Path"),_T("Auto Sort"),   // 首项 v1.0.206 统一命名（原 "Open Program Location"）
 _T("Search programs"),_T("No matching programs"),
 _T("Control Panel"),_T("Settings"),_T("Log off"),_T("Shut down"),
 _T("Log off the current user?"),_T("Shut down the computer?"),
@@ -224,13 +261,49 @@ _T("Delete(&D)"),_T("Clear(&C)"),_T("Clear all recent history?"),
 _T("An icon for this target already exists in group \"%s\"; no duplicate was added."),
 _T("Running with low privileges (Low integrity). This program and the programs it launches may be unable to write files.\nRestart with elevated privileges now?"),
 _T("Privileges could not be elevated. The program continues with low privileges:\nit and the programs it launches may be unable to write files."),
-_T("Recent Files(&J)..."),
 _T("Recent Files - %s"),_T("File"),_T("Opened"),_T("Source"),_T("Automatic"),
 _T("No recent-file records for this process."),
 _T("Double-click an entry to locate it in Explorer"),
-_T("Open"),
 _T("More ..."),_T("Double-click to open the file"),
 _T("Auto-fold delay after mouse leaves (ms)"),
+_T("Recently Opened"),
+_T("No recent-file records for this process"),
+_T("Copy file failed!"),
+// ---- Schedule & reminder (v1.0.174) ----
+_T("Add Event(&A)"),_T("Edit Event(&E)"),_T("Delete Event(&D)"),
+_T("New Event"),_T("Edit Event"),
+_T("Type"),_T("Event"),_T("Birthday"),_T("Anniversary"),_T("Countdown"),
+_T("Reminder Time"),_T("Date"),_T("Time"),
+_T("Repeat"),_T("Never"),_T("Daily"),_T("Weekdays"),_T("Weekly"),_T("Weekends"),_T("Monthly"),_T("Yearly"),_T("Custom"),
+_T("Frequency"),_T("Day"),_T("Week"),_T("Month"),_T("Year"),
+_T("Every"),
+_T("End Repeat"),_T("Never"),_T("On date"),_T("After"),
+_T("Reminder"),_T("Remind"),_T("At start"),_T("5 min before"),_T("10 min before"),_T("15 min before"),_T("30 min before"),_T("1 hour before"),_T("1 day before"),_T("2 days before"),_T("1 week before"),_T("Custom"),
+_T("days"),_T("hours"),_T("minutes"),
+_T("Alarm"),_T("Play alarm sound when due"),
+_T("Note"),
+_T("Select at least one item for the custom repeat"),_T("The end date must be later than the reminder date"),
+_T("Delete this event?\n%s"),
+_T("Close"),_T("Click anywhere in this window to close"),
+// ---- Schedule summary (v1.0.175, tail-inserted with the enum) ----
+_T("Summary"),
+_T("Every "),_T(" at "),_T(", "),_T(", "),
+_T("day %d"),_T("month %d"),_T("Every %d days"),
+_T("%d times"),_T("until %04d.%02d.%02d"),_T("never ends"),_T(" + Alarm"),
+_T("%d-%02d-%02d %s"),
+// ---- Event manager (v1.0.178, tail-inserted with the enum) ----
+_T("View Events(&V)..."),
+_T("Event Manager"),
+_T("All types"),_T("All dates"),
+_T("Prev Day"),_T("Today"),_T("Next Day"),_T("This Week"),_T("Last Month"),_T("This Month"),_T("Next Month"),
+_T("Start Date"),_T("End Date"),_T("Trigger"),_T("End Condition"),_T("Repeat Count"),
+_T("Edit Event(&E)..."),
+_T("Delete Event"),
+_T("Delete only this occurrence"),_T("Delete this and future occurrences"),_T("Delete all occurrences"),
+_T("Choose how to delete"),
+_T("Show Desktop"),_T("Task Manager"),   // clock menu (2026.12.08 tail-insert, same order as enum)
+_T("Copy Path"),                    // icon menu (2026.12.09 tail-insert, same order as enum)
+_T("Open Target Location(&O)"),_T("Copy Path(&P)"),   // quick-window search list menu (2026.12.15 tail-insert, same order as enum)
 };
 static_assert(sizeof(g_aQtTxtZh)/sizeof(g_aQtTxtZh[0])==QT_TXT_COUNT,"g_aQtTxtZh 条目数须与 QT_TXT 枚举一致");
 static_assert(sizeof(g_aQtTxtEn)/sizeof(g_aQtTxtEn[0])==QT_TXT_COUNT,"g_aQtTxtEn 条目数须与 QT_TXT 枚举一致");
@@ -386,6 +459,7 @@ BEGIN_MESSAGE_MAP(CMyIconListCtrl, CListCtrl)
     ON_NOTIFY_REFLECT(NM_CUSTOMDRAW, &CMyIconListCtrl::OnNMCustomdraw)
     ON_NOTIFY_REFLECT(LVN_GETINFOTIP, &CMyIconListCtrl::OnGetInfoTip)
     ON_NOTIFY_REFLECT(NM_RCLICK, &CMyIconListCtrl::OnRclick)
+    ON_WM_INITMENUPOPUP()                                             // v1.0.160 右键菜单 owner=本控件：「最近打开」懒填充
 END_MESSAGE_MAP()
 
 CMyIconListCtrl::CMyIconListCtrl() {
@@ -1101,13 +1175,14 @@ void CMyIconListCtrl::FinishDrag(BOOL a_bDrop, CPoint a_pntClient) {
         if (m_pOwner) m_pOwner->SetTreeDropHighlight(NULL);   // 所有收尾路径统一清树高亮 2026.10.27
         return;
     }
-    // 放到树文件夹：图标项移动到该文件夹（移 .lnk 文件，反向拖放）2026.10.27
+    // 放到树文件夹：图标项复制到该文件夹（v1.0.167 落点名=目标可执行文件文件名；
+    // v1.0.165 复制语义：原件/条目保留）
     CPoint pntScreen = a_pntClient;
     ClientToScreen(&pntScreen);
     HTREEITEM hFolder = NULL;
     if (m_pOwner->HitTreeFolderDrop(pntScreen, hFolder)) {
         m_pOwner->SetTreeDropHighlight(NULL);
-        m_pOwner->MoveIconItemToTree(m_iGroupIdx, iFrom, hFolder);
+        m_pOwner->CopyIconItemToTree(m_iGroupIdx, iFrom, hFolder);
         return;
     }
     m_pOwner->SetTreeDropHighlight(NULL);           // 未落到树上：清残留高亮 2026.10.27
@@ -1205,6 +1280,13 @@ void CMyIconListCtrl::OnRclick(NMHDR* pNMHDR, LRESULT* pResult) {
         m_pOwner->ShowGroupMenu(m_iGroupIdx, pntScreen);
     }
     *pResult = 0;
+}
+
+// v1.0.160 图标区右键菜单 owner=本控件：WM_INITMENUPOPUP 直达此处理，委托主对话框
+// 填充「最近打开」子菜单（判据=m_hIconJumpMenu 不匹配时主对话框内部直返，其余菜单不受影响）
+void CMyIconListCtrl::OnInitMenuPopup(CMenu* pPopupMenu, UINT nIndex, BOOL bSysMenu) {
+    CListCtrl::OnInitMenuPopup(pPopupMenu, nIndex, bSysMenu);
+    if (m_pOwner) m_pOwner->IconJumpInitMenuPopup(pPopupMenu, nIndex, bSysMenu);
 }
 
 // ==================== CMyIconDropTarget 图标区 OLE 拖放 ====================
@@ -1498,13 +1580,26 @@ END_MESSAGE_MAP()
 // 自绘整个窗口：头部渐变+图标+产品名+版本徽章+关闭钮，中部帮助文本，底部按钮
 void CAboutDlg::OnPaint()
 {
-    CPaintDC dc(this);
+    CPaintDC dcScreen(this);
     CRect rc;
     GetClientRect(&rc);
+    if(rc.IsRectEmpty()) return;
 
-    // 整卡底色与圆角外形（区域背景透明化四角）
+    // 内存 DC 双缓冲：整卡先画进内存位图，再一次 BitBlt 上屏 2026.11.13。
+    // 滚轮滚动帮助正文时每帧整卡重画，直绘屏幕「体底色清屏→渐变→图标→正文→
+    // 按钮」逐笔可见，清屏与正文重绘间存在空底中间帧即肉眼闪烁；缓冲后上屏为
+    // 单一原子帧，闪烁消除（按钮悬停重绘同样受益）
+    CDC dc;
+    dc.CreateCompatibleDC(&dcScreen);
+    CBitmap bmpCard;
+    bmpCard.CreateCompatibleBitmap(&dcScreen,rc.Width(),rc.Height());
+    CBitmap* pOldBmp=dc.SelectObject(&bmpCard);
+
+    // 整卡底色与圆角外形（区域背景透明化四角）——先整面铺体底色再裁圆角，
+    // 圆角外四角不再残留内存位图未初始化像素（该区域本在窗口 Rgn 外不可见）
     CRgn rgn;
     rgn.CreateRoundRectRgn(0,0,rc.Width()+1,rc.Height()+1,s_iAboutRound,s_iAboutRound);
+    dc.FillSolidRect(rc,QtColors().crClient);
     dc.SelectClipRgn(&rgn);
 
     // 头部深色渐变（藏蓝→靛蓝，随主题色表）
@@ -1595,9 +1690,13 @@ void CAboutDlg::OnPaint()
         dc.FillSolidRect(rc.right-6,iBarY,3,iBarH,QtColors().crScrollBar);
     }
 
-    // 底部确定按钮
+    // 底部确定按钮；缓冲卡一次上屏（CPaintDC 裁剪=脏区，仅脏区拷贝）——
+    // 须先 BitBlt 再还原默认位图：还原后内存 DC 回到 1x1 单色库存位图，源矩形被
+    // 裁剪成退化拷贝（v1.0.210 即踩此坑：blt 返 TRUE 但屏幕永远纯白）2026.11.13
     DrawButton(&dc);
     dc.SelectClipRgn(NULL);
+    dcScreen.BitBlt(0,0,rc.Width(),rc.Height(),&dc,0,0,SRCCOPY);
+    dc.SelectObject(pOldBmp);
 }
 
 // 滚轮滚动帮助正文 2026.10.21
@@ -1677,8 +1776,17 @@ BEGIN_MESSAGE_MAP(CMyTreeCtrl, CTreeCtrl)
     ON_WM_LBUTTONUP()
     ON_WM_TIMER()
     ON_NOTIFY_REFLECT(NM_CUSTOMDRAW, &CMyTreeCtrl::OnNMCustomdraw)  // 暗主题文字/底色自绘 2026.10.22
+    ON_WM_INITMENUPOPUP()                                           // v1.0.169 右键菜单 owner=本控件：「最近打开」懒填充
     ON_WM_ERASEBKGND()                                              // 暗主题背景 2026.10.22
 END_MESSAGE_MAP()
+
+// v1.0.169 树右键菜单 owner=本控件（OnRclickTvwFolder 改 owner+TPM_RETURNCMD）：WM_INITMENUPOPUP
+// 直达此处理，委托主对话框填「最近打开」子菜单——与 CMyIconListCtrl v1.0.160 委托同构
+//（实机已验证形态；v1.0.164 的 owner=主对话框形态实机懒填充不产生条目，本轮对齐修复）
+void CMyTreeCtrl::OnInitMenuPopup(CMenu* pPopupMenu, UINT nIndex, BOOL bSysMenu) {
+    CTreeCtrl::OnInitMenuPopup(pPopupMenu, nIndex, bSysMenu);
+    if (m_pOwner) m_pOwner->IconJumpInitMenuPopup(pPopupMenu, nIndex, bSysMenu);
+}
 
 CMyTreeCtrl::CMyTreeCtrl() {
     m_pOwner = NULL;
@@ -2115,6 +2223,8 @@ CQuickToolDlg::CQuickToolDlg(CWnd* pParent /*=NULL*/)
     m_bIconRight=FALSE;                 // 2026.10.20
     m_iIconMouseItem=-1;                // 2026.10.20
     m_iIconMouseGroup=-1;               // 图标区右键所在分组 2026.10.26
+    m_hIconJumpMenu=NULL;               // 图标区「最近打开」子菜单判据句柄 v1.0.159
+    m_dwIconJumpTick=0;                 // 图标区 Jump List 缓存时刻 v1.0.159
     m_iGroupDragIdx=-1;                 // 分组条高度拖动中分组 2026.10.26
     m_iGroupDragH0=0;                   // 分组条高度拖动起始高 2026.10.26
     m_pntGroupDragStart=CPoint(0,0);    // 分组条高度拖动起始点 2026.10.26
@@ -2126,6 +2236,7 @@ CQuickToolDlg::CQuickToolDlg(CWnd* pParent /*=NULL*/)
     m_iCoverStreak=0;                   // 带内顶回连续失败拍数（escalate 判定基准）2026.11.04
     m_iCoverCalm=0;                     // 遮挡压制快拍连续无遮挡拍数 v1.0.104
     m_bCoverFast=FALSE;                 // 遮挡压制快拍布防标志 v1.0.104
+    m_bPoolPrewarm=FALSE;               // 搜索池空闲维护拍首拍未过 v1.0.188
     m_dwEdgeWakeTick=0;                 // 贴边唤出时刻（保持期/伪离开判定基准）2026.10.27
     m_iEdgeShrinkDelay=QT_EDGE_SHRINK_DEF_MS;  // 唤出保持期=离开后自动折叠延时（LoadConfig 覆盖）2026.11.27
     m_dwLastShrinkTick=0;               // 最近收缩时刻（防振荡闸基准；0=从未收缩过不设闸）2026.10.28
@@ -2172,6 +2283,7 @@ BEGIN_MESSAGE_MAP(CQuickToolDlg, CDialogEx)
     ON_MESSAGE(WM_APP+312,OnEdgeFlashActivate)   // 边条闪烁图标点击→激活对应窗口 2026.11.24
     ON_MESSAGE(WM_APP+310,OnSelfPunchTest)   // 前台拳节流自测钩子（QTL_selftest.flag 保护）2026.11.03
     ON_MESSAGE(WM_APP+311,OnStartupPrivilegeCheck)   // 启动期低完整性提权引导（v1.0.139）2026.11.17
+    ON_MESSAGE(QT_WM_CATALOG_REBUILT,OnCatalogRebuilt)   // 搜索池后台重建完成→收线换池（v1.0.193）
     ON_WM_SYSCOMMAND()
     ON_WM_PAINT()
     ON_WM_ERASEBKGND()
@@ -2207,6 +2319,7 @@ BEGIN_MESSAGE_MAP(CQuickToolDlg, CDialogEx)
     ON_COMMAND(ID_POPMENU_ICON_DELETE,&CQuickToolDlg::OnPopmenuIconDelete)          // 2026.10.20
     ON_COMMAND(ID_POPMENU_ICON_OPENFOLDER,&CQuickToolDlg::OnPopmenuIconOpenFolder)  // 2026.10.20
     ON_COMMAND(ID_POPMENU_ICON_PROPERTY,&CQuickToolDlg::OnPopmenuIconProperty)      // 修改属性 2026.10.21
+    ON_COMMAND(ID_POPMENU_ICON_COPY_PATH,&CQuickToolDlg::OnPopmenuIconCopyPath)    // 图标区右键复制路径 2026.12.09
     ON_MESSAGE(WM_QT_GROUPBAR_NOTIFY,OnGroupBarNotify)                              // 分组条通知 2026.10.26
     ON_MESSAGE(WM_QT_FIRST_REFRESH,OnFirstShowRefresh)                              // 首次显示后异步刷树 2026.10.28                              // 分组条通知 2026.10.26
     ON_REGISTERED_MESSAGE(CQuickToolDlg::s_uMsgShellHook,OnShellHook)               // Shell 钩子：窗口事件驱动列表行刷新 2026.10.30
@@ -2218,6 +2331,9 @@ BEGIN_MESSAGE_MAP(CQuickToolDlg, CDialogEx)
     ON_COMMAND(ID_MENU_THEME_LIGHT,&CQuickToolDlg::OnMenuThemeLight)
     ON_COMMAND(ID_MENU_THEME_DARK,&CQuickToolDlg::OnMenuThemeDark)
     ON_COMMAND(ID_MENU_SETTINGS,&CQuickToolDlg::OnMenuSettings)                     // 设置页（开机启动）2026.11.03
+    ON_COMMAND(8,&CQuickToolDlg::OnIconJumpMore)                                    // 图标区「更多 ...」v1.0.159
+    ON_COMMAND_RANGE(200,219,&CQuickToolDlg::OnIconJumpItem)                        // 图标区「最近打开」条目 v1.0.159
+    ON_WM_INITMENUPOPUP()                                           // 树右键「最近打开」懒填充（v1.0.164，弹出 owner=主对话框）
     ON_WM_ENTERMENULOOP()
     ON_WM_EXITMENULOOP()
 END_MESSAGE_MAP()
@@ -2282,6 +2398,7 @@ BOOL CQuickToolDlg::OnInitDialog()
     }
 
     LoadConfig();
+    g_theSched.LoadFile();                          // 月历日程：读 exe 同目录 Schedule.ini（错过的不补，v1.0.174）
     SetWindowText(Format(_T("%s %s"), QtAppTitle(), DEF_APPLICATION_VER));   // 软件名随界面语言（须在 LoadConfig 读取语言后设置，自绘标题栏文字取自窗口标题）2026.10.22
     SetTimer(1,200,NULL);
     m_tvwFolder.SetOwner(this);
@@ -2303,8 +2420,17 @@ BOOL CQuickToolDlg::OnInitDialog()
     // 进程（explorer）投来的消息；OLE 注册目标不受影响，但 WS_EX_ACCEPTFILES 兜底路径
     // （对话框/树/分组列表各自的 OnDropFiles）在提权态会被静默丢弃——对三类拖放目标窗
     // 统一放行（同 ShellHook 先例）
-    ::ChangeWindowMessageFilterEx(m_hWnd, WM_DROPFILES, MSGFLT_ALLOW, NULL);
-    if (m_tvwFolder.GetSafeHwnd()) ::ChangeWindowMessageFilterEx(m_tvwFolder.GetSafeHwnd(), WM_DROPFILES, MSGFLT_ALLOW, NULL);
+    // v1.0.213 补链：经典拖放实际走 WM_DROPFILES → WM_COPYGLOBALDATA(0x0049) →
+    // WM_COPYDATA 三段投递，DragQueryFile 取的 HDROP 数据经后两条跨进程消息送达；
+    // 只放行 WM_DROPFILES 时提权实例（HIGH）对 MEDIUM explorer 拖入仍是静默丢弃
+    // （本机实测 HIGH QuickTool + MEDIUM explorer 拖放无反应，AddDateToFile 三链全放
+    // 行即正常）。v1.0.212 曾只对主窗 Ex 放行三链，树/分组列表子窗仍只放行第一条，
+    // 拖到树/图标区仍无反应——改按 AddDateToFile 形态用进程级 ChangeWindowMessageFilter
+    // 三链全放行，天然覆盖对话框、树、各分组列表及后续动态建组（v1.0.119 起的逐窗
+    // Ex 放行随之废弃）。
+    ::ChangeWindowMessageFilter(WM_DROPFILES, MSGFLT_ALLOW);
+    ::ChangeWindowMessageFilter(0x0049, MSGFLT_ALLOW);   // WM_COPYGLOBALDATA
+    ::ChangeWindowMessageFilter(WM_COPYDATA, MSGFLT_ALLOW);
 
     ModifyStyleEx(WS_EX_APPWINDOW,WS_EX_TOOLWINDOW);
     // MFC 对话框即使模板无 WS_CAPTION 也会强制补上；标题栏已并入客户区自绘，
@@ -2717,6 +2843,7 @@ void CQuickToolDlg::OnDestroy()
 {
     if (!IsIconic()) {
     }
+    g_theCatalog.ShutdownAsync();   // v1.0.193：后台池重建线程收线（置取消→Wait 3s→CloseHandle；先于窗口销毁，防线程回调已死窗）
     if(m_wndSysArea.GetSafeHwnd()) m_wndSysArea.CloseSysPopups();   // v1.0.93：先收开始菜单（保焦点归还路径；CloseSysPopups 幂等，既有弹出物一并收）
     m_asStick.SaveConfig(GetAppExePath()+_T("QuickPos.ini"));
     SaveConfig();
@@ -2724,6 +2851,7 @@ void CQuickToolDlg::OnDestroy()
     SaveIconWidth();            // 图标区宽度持久化 2026.10.20
     SaveWndListHeight();        // 窗口列表高度持久化 2026.10.27
     ::DeregisterShellHookWindow(m_hWnd);     // 注销 Shell 钩子（窗口将销毁，防注册残留）2026.10.30
+    g_theSched.StopAlarm();                      // 日程闹钟停止（提醒窗若在场随主窗销毁亦自停，v1.0.174）
 
     CDialogEx::OnDestroy();
 }
@@ -2822,7 +2950,11 @@ BOOL CQuickToolDlg::ExpandAtEdge(int a_iX,int a_iY,int a_iW,int a_iH){
     // v1.0.119 拖放期并入让位集：唤出 ①-④ 可见性链保留（拖文件到屏缘唤出面板必须
     // 显示才接得住放下），仅跳过 ⑤ 与收口兜底拳——出拳抢前台/挂源线程会杀掉进行中的拖放
     BOOL bDragHold=QtDragInProgress();
-    BOOL bHoldAny=bImeHold||bSoft||bDragHold;
+    // v1.0.203 折叠托盘溢出窗让位：用户点溢出钮弹出的系统面板（NotifyIconOverflowWindow，
+    // TOPMOST）在场时，唤出 ① 把本窗插到置顶带最前会盖住它，⑤/收口兜底拳的激活组合拳
+    // 会令面板自收——并入让位集：①-④ 可见性链照常（显示后立即沉到面板之下），仅跳过激活拳
+    HWND hTrayOvf=QtTrayOverflowWnd();
+    BOOL bHoldAny=bImeHold||bSoft||bDragHold||(hTrayOvf!=NULL);
     HWND hPrevFore=::GetForegroundWindow();            // 唤出前的前台窗口（出拳后归还对象）2026.10.27
     EdgeLog(_T("EXPAND full=%d prevFore=0x%p (%d,%d %dx%d)"),bFull,hPrevFore,a_iX,a_iY,a_iW,a_iH);
     // v1.0.114 唤出缺绘制修复（用户实报：唤出后主窗不画、hover 才画）：旧的「关重绘→
@@ -2846,10 +2978,12 @@ BOOL CQuickToolDlg::ExpandAtEdge(int a_iX,int a_iY,int a_iW,int a_iH){
         // ④ 整链全被吞的终极兜底：仍不可见就直接显示（不激活）——唤出必须可见
         if(!IsWindowVisible())
             ShowWindow(SW_SHOWNOACTIVATE);
+        // v1.0.203：折叠托盘面板在场=显示后即沉到其下（① 已把本窗插到置顶带最前盖住它）
+        if(hTrayOvf) QtYieldToTrayOverflow(m_hWnd,_T("EXPAND"));
         // ⑤ 实测仍被其它进程可见窗口盖住才激活组合拳（AttachThreadInput+SwitchToThisWindow
         //    穿透前台锁；收尾重申 TOPMOST）；置顶位点亮（遮挡解除）后立即把前台还原
         if(IsCoveredAbove() && bHoldAny){
-            EdgeLog(_T("EXPAND ime-hold skip punch"));
+            EdgeLog(_T("EXPAND hold skip punch ime=%d ovf=%d"),bImeHold?1:0,(hTrayOvf!=NULL)?1:0);
         }else if(IsCoveredAbove()){
             // v1.0.107 唤出瞬时路径：遮挡方立即现形+对抗压制（不等 200ms 维护拍——
             // 唤出第一眼就被盖正是用户实报的主诉形态）
@@ -2922,8 +3056,15 @@ HWND QtFindCoveringWnd(HWND a_hSelf,int a_iMinW,int a_iMinH){
     CRect rcSelf;
     if(!::GetWindowRect(a_hSelf,&rcSelf)) return NULL;
     DWORD dwSelfPid=::GetCurrentProcessId();
+    // v1.0.203 折叠托盘面板跳过：用户点溢出钮弹出的系统折叠托盘面板（NotifyIconOverflowWindow，
+    // TOPMOST）与主窗底部系统区带几何相交（本机实测 160x53px）——它是用户主动要看的弹出物，
+    // 理应压在本窗之上，不是遮挡。当遮挡方计败会触发快拍布防/对抗压制（HWND_BOTTOM 把面板
+    // 压到最底）/激活组合拳（夺前台令面板自收），恰是「点开折叠托盘面板立刻被 QuickTool 盖住」
+    // 的根因；面板在场期间置顶维护整体让位（EnsureMainTopmost/CEdgeBarWnd::EnsureTopmost）
+    HWND hTrayOvf=QtTrayOverflowWnd();
     HWND hWalk=::GetWindow(a_hSelf,GW_HWNDPREV);      // z 序上方链
     for(int i=0;hWalk!=NULL && i<256;hWalk=::GetWindow(hWalk,GW_HWNDPREV),i++){
+        if(hWalk==hTrayOvf) continue;                  // v1.0.203 折叠托盘面板不算遮挡
         if(!::IsWindowVisible(hWalk)) continue;
         // 点击穿透覆盖层（WS_EX_TRANSPARENT，如自动化光标层）不拦截交互、视觉上透明，
         // 不构成真实遮挡——否则唤出路径会被误判"始终被盖"而每 600ms 出激活组合拳，
@@ -3235,6 +3376,42 @@ BOOL QtSuppressCoverWnd(HWND a_hSelf,HWND a_hOff,LPCTSTR a_szTag){
     return bCleared;
 }
 
+// ==================== 折叠托盘面板让位（v1.0.203）====================
+// 用户实报：点托盘区下拉箭头（溢出钮）弹出系统折叠托盘面板后，QuickTool 窗口立刻盖住它，
+// 无法查看折叠图标。面板=explorer 的 NotifyIconOverflowWindow（TOPMOST|TOOLWINDOW，本机
+// 实测矩形与主窗展开矩形相交 160x53px），原置顶维护链把它当普通「遮挡方」三连击（见
+// EnsureMainTopmost 让位注释）。本函数为单一事实源：可见才返回句柄——贴边收缩豁免
+// （CSysAreaWnd::IsTrayOverflowOpen）、遮挡检测跳过（QtFindCoveringWnd）、主窗/边条置顶
+// 维护让位、唤出/溢出钮点击后的沉窗全部经此判定，类名只此一处
+HWND QtTrayOverflowWnd(){
+    HWND hOvf=::FindWindow(_T("NotifyIconOverflowWindow"),NULL);
+    return (hOvf && ::IsWindowVisible(hOvf))?hOvf:NULL;
+}
+
+// 让位沉窗：a_hSelf（主窗或边条）仍在面板上方时以 hwndInsertAfter=面板 把自家窗沉到其正下
+// ——只动自家窗、绝不碰 explorer 的面板（压制链的 HWND_BOTTOM 会把用户刚点开的面板整个
+// 压到最底）。已在其下=无操作；自身隐藏=无操作（收缩态主窗无可见遮挡可言，唤出路径显示
+// 后另行沉窗）。位带不一致兜底（面板非 TOPMOST 而自家窗 TOPMOST：置顶窗无法沉到非置顶窗
+// 之下）先摘自家 TOPMOST 再沉，面板收起后 EnsureMainTopmost 位补提自动恢复。沉后复读 z 序
+// 验证（本机窗口管控可能静默吞 z 操作），日志 1s 节流防刷屏（同 QtImeSinkBelow）
+void QtYieldToTrayOverflow(HWND a_hSelf,LPCTSTR a_szTag){
+    HWND hOvf=QtTrayOverflowWnd();
+    if(!hOvf || !a_hSelf || !::IsWindow(a_hSelf) || a_hSelf==hOvf) return;
+    if(!::IsWindowVisible(a_hSelf)) return;
+    if(!QtWndAbove(a_hSelf,hOvf)) return;             // 面板已在自家窗上方：无须沉
+    if((::GetWindowLongPtr(a_hSelf,GWL_EXSTYLE)&WS_EX_TOPMOST) && !(::GetWindowLongPtr(hOvf,GWL_EXSTYLE)&WS_EX_TOPMOST))
+        ::SetWindowPos(a_hSelf,HWND_NOTOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+    BOOL bOk=::SetWindowPos(a_hSelf,hOvf,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+    BOOL bSunk=bOk && !QtWndAbove(a_hSelf,hOvf);      // 复读实沉
+    DWORD dwNow=::GetTickCount();
+    static DWORD s_dwSinkTickLast=0;
+    if(bSunk || dwNow-s_dwSinkTickLast>=1000){
+        s_dwSinkTickLast=dwNow;
+        QtEdgeBarLog(_T("%s tray-overflow-sink self-top=%d ok=%d sunk=%d"),a_szTag,
+            (::GetWindowLongPtr(a_hSelf,GWL_EXSTYLE)&WS_EX_TOPMOST)?1:0,bOk?1:0,bSunk?1:0);
+    }
+}
+
 // 本线程可见 #32768 菜单窗枚举回调（QtThreadInMenuMode 专用）：命中即短路
 static BOOL CALLBACK QtMenuWndEnumProc(HWND hWnd,LPARAM lParam){
     TCHAR szCls[16]={0};
@@ -3540,6 +3717,23 @@ void CQuickToolDlg::EnsureMainTopmost(BOOL a_bAllow){
     BOOL bHoldAny=bImeHold||bSoft;
     if(bImeHold && hSinkVictim && hSinkIme)           // 主动让位：被遮方向确认即沉回
         QtImeSinkBelow(hSinkVictim,hSinkIme,(hSinkVictim==hMenuWnd)?_T("popup"):_T("main"));
+    // v1.0.203 折叠托盘面板让位（用户实报：点溢出钮弹出系统折叠托盘面板后 QuickTool 窗口
+    // 立刻盖住它，无法查看折叠图标）：面板属 explorer、TOPMOST，与主窗底部系统区带几何
+    // 相交（本机实测 160x53px）。原维护链对它三连击——①每拍无条件重申 HWND_TOPMOST 把
+    // 主窗插到置顶带最前压住面板；②面板被 QtFindCoveringWnd 判成「遮挡方」→快拍布防+
+    // 连败 3 拍 QtSuppressCoverWnd 把面板压到 HWND_BOTTOM；③激活组合拳夺前台令面板
+    // 自收。并入让位集（同输入法 hold：位补提/带顶重申/出拳/压制全停火，检测计败取证
+    // 照常），并主动沉到面板之下（只动自家窗）；面板收起后下一拍重申链自动回带顶，
+    // 无须显式还原。翻转记一行防刷屏
+    HWND hTrayOvf=QtTrayOverflowWnd();
+    BOOL bOvfHold=(hTrayOvf!=NULL);
+    static BOOL s_bOvfHoldLast=FALSE;
+    if(bOvfHold!=s_bOvfHoldLast){
+        EdgeLog(_T("MAIN-TOP tray-overflow-hold %d"),bOvfHold?1:0);
+        s_bOvfHoldLast=bOvfHold;
+    }
+    if(bOvfHold) QtYieldToTrayOverflow(m_hWnd,_T("MAIN-TOP"));
+    bHoldAny=bHoldAny||bOvfHold;
     BOOL bTop=(GetExStyle()&WS_EX_TOPMOST)!=0;
     if(a_bAllow && !bTop && !bHoldAny){
         SetWindowPos(&wndTopMost,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
@@ -3806,10 +4000,30 @@ void CQuickToolDlg::OnTimer(UINT_PTR nIDEvent){
             QtTrayRelaunchElevated();
         }
     }
-    if(nIDEvent==4){                                        // v1.0.93 预建一次性：空闲 5s 到点构建搜索池（触发即回收）
-        KillTimer(4);
-        g_theCatalog.EnsureIndex(FALSE);
-        return;
+    if(nIDEvent==4){                                        // 搜索池空闲维护拍：v1.0.93 一次性预建 → v1.0.188 周期化
+        if(!m_bPoolPrewarm){                                // 首拍=启动预建（原行为：空闲 5s 构建一次）；随后转 30s 周期
+            m_bPoolPrewarm=TRUE;
+            SetTimer(4,30000,NULL);
+        }
+        // 周期拍：stale-while-revalidate 收尾——快速窗口打开遇 TTL 过期已改为旧池即显
+        // （EnsureIndex 只置挂起标记不再同步重建），此处趁菜单/拖放/快速窗口不在场时
+        // 静默重建，下次打开零等待且拿到新池；重建会销毁池内图标并整体重建 m_aPool，
+        // 快速窗口可见时池下标/句柄被视图引用，必须跳过（关窗后下一拍补上，≤30s）
+        // v1.0.193：重建改后台线程（BeginRebuildAsync，完成 QT_WM_CATALOG_REBUILT 通知
+        // 处理器换池）——原 EnsureIndex(TRUE) 同步全量重建仍在 UI 线程，杀软/慢盘下
+        // 500ms 预算实跑 20s+ 曾卡死电脑（快速窗口关闭后下一拍命中，点击无响应）
+        // v1.0.200：补回丢失的启动预建——v1.0.193 改后台线程时把 v1.0.188 首拍同步
+        // EnsureIndex 弄丢（IsRefreshPending 恒 FALSE 池从未建过），致每次启动后首开
+        // 快速窗口都落回 Open() 的同步建池秒级阻塞；条件放宽为 挂起重建 OR 池未建，
+        // 首拍即 BeginRebuildAsync 后台预建（UI 零阻塞），首开由 Open() 分支即显空窗
+        // 等建毕通知现场填充
+        if(!QtThreadInMenuMode() && !QtDragInProgress()
+            && !m_wndSysArea.IsStartMenuOpen()
+            && (g_theCatalog.IsRefreshPending() || !g_theCatalog.IsIndexReady())
+            && !g_theCatalog.IsBuildingAsync()){
+            g_theCatalog.BeginRebuildAsync(m_hWnd);
+        }
+        return;                                             // 周期常驻不再回收，空闲拍成本=几次数值比较
     }
     if(nIDEvent==5){                                        // v1.0.104 遮挡压制快拍：被盖期 60ms 只跑置顶维护，
         if(QtThreadInMenuMode()) return;                    // 菜单模态期冻结 z 操作但保活定时器不回收——菜单关后立即恢复压制（v1.0.105）
@@ -3827,6 +4041,7 @@ void CQuickToolDlg::OnTimer(UINT_PTR nIDEvent){
         }else{ KillTimer(5); if(m_bCoverFast){ m_bCoverFast=FALSE; EdgeLog(_T("MAIN-TOP fastbeat disarm (hidden)")); } }
         return;
     }
+    g_theSched.Tick();                                // 月历日程到点检查（O(条数) 缓存比对，无忙等；菜单模态期不喂拍但关后 ≤200ms 补上，v1.0.174）
     UpdateEdgeShrink();
     // 闪烁任务清理（v1.0.144）2026.11.24：窗口销毁/已前台/30s 无 FLASH 续期→移除
     // （任务栏闪灯自停语义；NOFG 型闪烁已由前台判据覆盖）；变化即同步边条+列表两面
@@ -4091,6 +4306,29 @@ LRESULT CQuickToolDlg::OnStartupPrivilegeCheck(WPARAM a_wParam, LPARAM a_lParam)
     return 0;
 }
 
+// 搜索池后台重建完成（QT_WM_CATALOG_REBUILT，v1.0.193）：收线+安全时换池。
+// 守卫与 Timer4 挂起条件同源：菜单模态/拖放/快速窗口可见期池下标与图标句柄正被视图
+// 引用，不可换——不 apply 则 pending 保持，下一拍 Timer4 重新 BeginRebuildAsync（后台
+// 线程重建本就零 UI 阻塞，重跑一次成本仅后台 CPU）；wParam=0 取消路径同收线不换池
+// v1.0.200 首填分支：池从未建过（首开快速窗口触发的后台建池完成）时窗口正开着等数据
+// ——旧池为空、视图必为空（DefaultView/Query 空池零条目），无在用句柄/下标，换池安全，
+// 故 IsStartMenuOpen 不再拦首填；换池后立即 RefreshStartMenuData 现场重取视图填充，
+// 否则列表要空到用户下次开窗；稳态（池已建、过期重建、窗开着）维持现状不 apply 不扰动
+LRESULT CQuickToolDlg::OnCatalogRebuilt(WPARAM a_wParam, LPARAM a_lParam){   // 参数 a_ 前缀（FR-6.13）
+    UNREFERENCED_PARAMETER(a_lParam);
+    BOOL bFirstFill=!g_theCatalog.IsIndexReady();  // EndRebuildAsync 换池前置位 m_bIndexOk，先记
+    BOOL bApply=(a_wParam!=0)
+        && !QtThreadInMenuMode() && !QtDragInProgress()
+        && (bFirstFill || !m_wndSysArea.IsStartMenuOpen());
+    BOOL bOpen=m_wndSysArea.IsStartMenuOpen();
+    QtEdgeBarLog(_T("SM-REBUILT wP=%u firstfill=%d apply=%d open=%d"),   // 取证（QTL_log.flag 门控）v1.0.200
+        (unsigned)a_wParam,bFirstFill?1:0,bApply?1:0,bOpen?1:0);
+    g_theCatalog.EndRebuildAsync(a_lParam,bApply);
+    if(bApply && bFirstFill && bOpen)
+        m_wndSysArea.RefreshStartMenuData();   // 打开中的快速窗口现场刷新（搜索词保留重过滤+整窗重绘）
+    return 0;
+}
+
 // 注册主窗口 WM_MOUSELEAVE（唤出后鼠标离开即收缩）2026.10.21
 // v1.0.69 风暴闸：本机伪回执可同步/连续送达（重武装→立即回执→再武装的泵速死循环，
 // 实测收缩态 + 光标停在保持区内时 ~2.7 万行/秒 LEAVE 日志 + CPU 空转）——重新武装
@@ -4345,6 +4583,7 @@ CMyWndListCtrl::CMyWndListCtrl() {
     m_hLastFore = NULL;
     m_iForeIdx = -1;
     m_bOrderDirty = FALSE;                              // 稳定序落盘标记 2026.10.28
+    m_bManualOrder = FALSE;                             // 手动序固化标志（LoadOrder 回读 [WndList]Manual）2026.12.01
     m_bDragging = FALSE;                                // 行内拖拽 2026.10.28
     m_iDragItem = -1;
     m_iDropIndex = -1;
@@ -4365,6 +4604,7 @@ CMyWndListCtrl::CMyWndListCtrl() {
     m_dwRecentTick = 0;                                 // Recent 缓存时刻 2026.10.30
     m_hJumpRep = NULL;                                  // Jump List 懒填充上下文 2026.11.26
     m_dwJumpTick = 0;                                   // Jump List 缓存时刻 2026.11.26
+    m_hJumpMenu = NULL;                                 // 「最近打开」子菜单 HMENU（懒填充判据，菜单一轮一清）2026.11.28
 }
 
 void CMyWndListCtrl::SetOwner(CQuickToolDlg* a_pOwner) {
@@ -4404,6 +4644,7 @@ void CMyWndListCtrl::Init() {
     m_bImgCreated = m_ilWnd.Create(16, 16, ILC_COLOR32, 32, 16) ? TRUE : FALSE;
     m_ilWnd.SetBkColor(QtColors().crCtrlBk);            // 图像列表底随主题（mask 透明区填充色）2026.11.10
     SendMessage(LVM_SETBKCOLOR, 0, (LPARAM)QtColors().crCtrlBk);   // 视图背景随主题 2026.11.10
+    SetExtendedStyle(LVS_EX_DOUBLEBUFFER);             // 双缓冲：滚动改整帧内存合成后位块拷贝，消滚轮/拖滚动条逐帧擦底重绘闪烁（同 SchedMgrDlg 列表做法）2026.12.11
     SetImageList(&m_ilWnd, LVSIL_SMALL);
     InsertColumn(0, _T(""), LVCFMT_LEFT, 100);
     AdjustColumnWidth();
@@ -4495,8 +4736,8 @@ static BOOL CALLBACK WndListEnumProc(HWND a_hWnd, LPARAM a_lParam) {
 // 2026.10.28 三例转储同签名同故障字段偏移）；窗口集变化（开/关/最小化窗口）仍是
 // 1 秒内可见的全量重建，任务栏语义不变
 // v1.0.68 稳定序（缺陷③）：EnumWindows 按 z 序返回，激活任一窗口其行即跳位——
-// 改按 m_aOrder（hwnd 首见位次记忆：新窗追加尾、关闭压缩、持久化 [WndList]）重排，
-// 前台变化只移自绘选择带不动行序
+// 改按 m_aOrder（hwnd 首见位次记忆：关闭压缩、持久化 [WndList]；新窗原追加尾，
+// v1.0.171 起改双键插入、手动序固化后仍追加尾）重排，前台变化只移自绘选择带不动行序
 // v1.0.78 折叠显示层（FR-3）2026.10.30：快照比对基准恒窗口粒度（m_aWndsPrev，§0.1
 // 口径——折叠后显示行 lParam≠窗口序列，照抄旧显示行比对会每拍误判「不一致」重建闪烁）；
 // 显示行（含组行）永远由 ApplyCollapseState 从窗口粒度数据派生，两分支都做显示层校准+
@@ -4541,14 +4782,17 @@ void CMyWndListCtrl::Refresh() {
             m_bOrderDirty = TRUE;                       // 关闭压缩落盘一次 2026.10.28
         }
     }
-    // 新窗口追加到稳定序尾（首见登记）
     for (int i = 0; i < (int)ctx.aWnds.GetSize(); i++) {
         BOOL bKnown = FALSE;
         for (int j = 0; j < (int)m_aOrder.GetSize(); j++) {
             if (m_aOrder[j] == ctx.aWnds[i]) { bKnown = TRUE; break; }
         }
         if (!bKnown) {
-            m_aOrder.Add((HWND)ctx.aWnds[i]);
+            // v1.0.171 双键插入规则：手动序未固化→按（进程名→窗口名）两次排序找对应位置插入；
+            // 用户拖拽调整过（m_bManualOrder）→保持追加尾，既有顺序不再被自动修改。
+            // 两种模式下已列窗口都不重排——只有新窗插入才位移（插入点之后整体后移一位）。
+            if (m_bManualOrder) m_aOrder.Add((HWND)ctx.aWnds[i]);
+            else m_aOrder.InsertAt(SortedInsertIndex((HWND)ctx.aWnds[i]), (HWND)ctx.aWnds[i]);
             m_bOrderDirty = TRUE;
         }
     }
@@ -4919,7 +5163,9 @@ void CMyWndListCtrl::ApplyCollapseState() {
         BOOL bCol = FALSE;
         if (!sKey.IsEmpty()) m_mapCollapsed.Lookup(sKey, bCol);
         if (!bCol) {
-            QT_WND_ROW row = { hWnd, FALSE };
+            QT_WND_ROW row;                             // 逐成员赋值（v140 不支持含 NSDMI 结构的聚合初始化 C2440，Win32 构建修复 v1.0.172）
+            row.hRep = hWnd;
+            row.bGroup = FALSE;
             aWant.Add(row);
             continue;
         }
@@ -4928,7 +5174,9 @@ void CMyWndListCtrl::ApplyCollapseState() {
             if (aWant[j].bGroup && WndExeKey(aWant[j].hRep) == sKey) { bHas = TRUE; break; }
         }
         if (!bHas) {
-            QT_WND_ROW row = { hWnd, TRUE };             // 组首成员序位建组行
+            QT_WND_ROW row;                             // 组首成员序位建组行（逐成员赋值，同上）
+            row.hRep = hWnd;
+            row.bGroup = TRUE;
             aWant.Add(row);
         }
     }
@@ -5264,7 +5512,7 @@ int CMyWndListCtrl::HitNearestRow(CPoint a_pnt) {
     return -1;
 }
 
-// FR-2 右键行菜单：关闭/运行/折叠(展开)/打开程序所在位置/复制路径 五固定项 + Recent 历史文档段（非空时分隔线+
+// FR-2 右键行菜单：关闭/运行/折叠(展开)/打开目标所在位置/复制路径 五固定项 + Recent 历史文档段（非空时分隔线+
 // 文件名项）；全部动态构建（resource.h 零改动），TPM_RETURNCMD 返回值分发；组行语义
 // （Q4 缺省）：关闭=遍历组员、运行=新实例不解除折叠、折叠↔展开按组态切词条
 // 任务5 2026.10.31：命中点改用通知自带 NMITEMACTIVATE.ptAction（右键发生时刻客户坐标）
@@ -5275,12 +5523,69 @@ int CMyWndListCtrl::HitNearestRow(CPoint a_pnt) {
 // 结果（文件/打开时间/来源），双击条目 explorer /select 定位；字体 11pt（界面新代码缺省）；
 // 无记录走空态提示。数据与任务栏右键应用图标所见同源（Jump List 落盘文件）。
 #define QT_JUMPDLG_LIST 2001                    // 运行期创建的列表控件 ID（内存模板无控件，避开资源段）
+#define QT_JUMPDLG_HINT 2002                    // 底栏提示 STATIC ID
+
+// v1.0.158 窗口几何/列宽持久化键（QuickPos.ini [JumpListDlg]；CStartMenuWnd::LoadRect/SaveRect 同式）
+#define QT_JUMPDLG_MIN_W 420                    // 最小窗口宽（px，WM_GETMINMAXINFO 钳制）
+#define QT_JUMPDLG_MIN_H 260                    // 最小窗口高（px）
+#define QT_JUMPDLG_DEF_W 760                    // 无记录缺省宽（px）
+#define QT_JUMPDLG_DEF_H 480                    // 无记录缺省高（px）
+
+// v1.0.158 读取 QuickPos.ini [JumpListDlg] Left/Top/Width/Height/ColW0..2；离屏钳制回屏、
+// 宽高/列宽越界弃用缺省；bRc=窗口矩形（空矩形=无记录）bCol=三列宽（-1=该项无记录走缺省）
+static void QtJumpDlgLoadGeom(CRect& a_rc, int a_iCol[3]) {
+    a_rc.SetRect(0, 0, 0, 0);
+    for (int i = 0; i < 3; i++) a_iCol[i] = -1;
+    CIniFile iniFile;
+    if (!iniFile.Load(GetAppExePath() + _T("QuickPos.ini"))) return;
+    const int iNone = 0x7FFFFFFF;
+    int iL = iniFile.GetInt(_T("JumpListDlg"), _T("Left"), iNone);
+    int iT = iniFile.GetInt(_T("JumpListDlg"), _T("Top"), iNone);
+    int iW = iniFile.GetInt(_T("JumpListDlg"), _T("Width"), iNone);
+    int iH = iniFile.GetInt(_T("JumpListDlg"), _T("Height"), iNone);
+    for (int i = 0; i < 3; i++) a_iCol[i] = iniFile.GetInt(_T("JumpListDlg"), Format(_T("ColW%d"), i), -1);
+    if (iL == iNone || iT == iNone || iW == iNone || iH == iNone) return;
+    if (iW < QT_JUMPDLG_MIN_W || iW > 4000 || iH < QT_JUMPDLG_MIN_H || iH > 3000) return;   // 异常尺寸弃用
+    for (int i = 0; i < 3; i++) if (a_iCol[i] < 0 || a_iCol[i] > 4000) a_iCol[i] = -1;      // 异常列宽弃用
+    CRect rc(iL, iT, iL + iW, iT + iH);
+    HMONITOR hMon = ::MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi = {sizeof(mi)};
+    if (::GetMonitorInfo(hMon, &mi)) {
+        RECT rcInt;
+        if (!::IntersectRect(&rcInt, &rc, &mi.rcWork)) return;   // 完全离屏→弃用缺省
+        if (rc.left < mi.rcWork.left) rc.OffsetRect(mi.rcWork.left - rc.left, 0);
+        if (rc.right > mi.rcWork.right) rc.OffsetRect(mi.rcWork.right - rc.right, 0);
+        if (rc.top < mi.rcWork.top) rc.OffsetRect(0, mi.rcWork.top - rc.top);
+        if (rc.bottom > mi.rcWork.bottom) rc.OffsetRect(0, mi.rcWork.bottom - rc.bottom);
+    }
+    a_rc = rc;
+}
+
+// v1.0.158 关闭时落盘窗口矩形与三列宽（CIniFile Load-改-Save 保节回写；a_pRc 非 NULL 才写几何）
+static void QtJumpDlgSaveGeom(const CRect* a_pRc, const int a_iCol[3]) {
+    CIniFile iniFile;
+    if (!iniFile.Load(GetAppExePath() + _T("QuickPos.ini"))) return;   // 读不到不重写（保节红线）
+    if (a_pRc) {
+        iniFile.SetVarInt(_T("JumpListDlg"), _T("Left"), a_pRc->left);
+        iniFile.SetVarInt(_T("JumpListDlg"), _T("Top"), a_pRc->top);
+        iniFile.SetVarInt(_T("JumpListDlg"), _T("Width"), a_pRc->Width());
+        iniFile.SetVarInt(_T("JumpListDlg"), _T("Height"), a_pRc->Height());
+    }
+    static const LPCTSTR aColKeys[3] = {_T("ColW0"), _T("ColW1"), _T("ColW2")};
+    for (int i = 0; i < 3; i++) {
+        if (a_iCol[i] > 0) iniFile.SetVarInt(_T("JumpListDlg"), aColKeys[i], a_iCol[i]);
+    }
+    iniFile.Save();
+}
 
 class CQtJumpListDlg : public CDialog {
 public:
     CQtJumpListDlg(const CString& a_sProc, const CStringArray& a_aPaths,
-        const CStringArray& a_aSrcs, const CArray<FILETIME,FILETIME&>& a_aFts, CWnd* a_pOwner, BOOL a_bOpenMode = FALSE)
-        : m_sProc(a_sProc), m_pPaths(&a_aPaths), m_pSrcs(&a_aSrcs), m_pFts(&a_aFts), m_pOwner(a_pOwner), m_bOpenMode(a_bOpenMode) {}
+        const CStringArray& a_aSrcs, const CArray<FILETIME,FILETIME&>& a_aFts,
+        const CStringArray& a_aTargets, const CStringArray& a_aArgs,
+        CWnd* a_pOwner, BOOL a_bOpenMode = FALSE)
+        : m_sProc(a_sProc), m_pPaths(&a_aPaths), m_pSrcs(&a_aSrcs), m_pFts(&a_aFts),
+          m_pTargets(&a_aTargets), m_pArgs(&a_aArgs), m_pOwner(a_pOwner), m_bOpenMode(a_bOpenMode) {}
     virtual BOOL OnInitDialog() {
         CDialog::OnInitDialog();
         // 11pt 界面字体（与窗口列表同源换算）
@@ -5297,15 +5602,25 @@ public:
         CString sTitle;
         sTitle.Format(QtLS(QT_TXT_JUMP_TITLE), (LPCTSTR)m_sProc);
         SetWindowText(sTitle);
+        // v1.0.158 持久化几何应用（无记录=缺省尺寸、不指定位置；模板已去 DS_CENTER 由缺省定位）
+        CRect rcGeom;
+        int iCol[3] = {-1, -1, -1};
+        QtJumpDlgLoadGeom(rcGeom, iCol);
+        if (!rcGeom.IsRectNull()) {
+            SetWindowPos(NULL, rcGeom.left, rcGeom.top, rcGeom.Width(), rcGeom.Height(), SWP_NOZORDER | SWP_NOACTIVATE);
+        }
         CRect rcCli;
         GetClientRect(&rcCli);
         if (!m_list.Create(WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_CLIPSIBLINGS,
             CRect(6, 6, rcCli.Width() - 6, rcCli.Height() - 28), this, QT_JUMPDLG_LIST)) return TRUE;
         m_list.SetFont(&m_ftUi);
         m_list.SetExtendedStyle(LVS_EX_FULLROWSELECT | LVS_EX_LABELTIP | LVS_EX_INFOTIP);
-        m_list.InsertColumn(0, QtLS(QT_TXT_JUMP_COL_PATH), LVCFMT_LEFT, rcCli.Width() - 260);
-        m_list.InsertColumn(1, QtLS(QT_TXT_JUMP_COL_TIME), LVCFMT_LEFT, 96);
-        m_list.InsertColumn(2, QtLS(QT_TXT_JUMP_COL_SRC), LVCFMT_LEFT, 120);
+        int iCol1 = (iCol[1] > 0) ? iCol[1] : 110;       // 列宽：记录优先，缺省次之
+        int iCol2 = (iCol[2] > 0) ? iCol[2] : 130;
+        int iCol0 = (iCol[0] > 0) ? iCol[0] : max(120, rcCli.Width() - 12 - iCol1 - iCol2);
+        m_list.InsertColumn(0, QtLS(QT_TXT_JUMP_COL_PATH), LVCFMT_LEFT, iCol0);
+        m_list.InsertColumn(1, QtLS(QT_TXT_JUMP_COL_TIME), LVCFMT_LEFT, iCol1);
+        m_list.InsertColumn(2, QtLS(QT_TXT_JUMP_COL_SRC), LVCFMT_LEFT, iCol2);
         SYSTEMTIME st;
         for (int i = 0; i < (int)m_pPaths->GetSize(); i++) {
             int iRow = m_list.InsertItem(i, m_pPaths->GetAt(i));
@@ -5331,21 +5646,52 @@ public:
         *pResult = 0;
         int iSel = m_list.GetNextItem(-1, LVNI_SELECTED);
         if (iSel < 0 || iSel >= (int)m_pPaths->GetSize()) return;
-        CString sPath = m_pPaths->GetAt(iSel);
-        if (m_bOpenMode) {                               // 「更多 ...」选择窗：双击=系统默认关联打开（与子菜单条目同语义）v1.0.153
-            ::ShellExecute(m_pOwner ? m_pOwner->GetSafeHwnd() : NULL, _T("open"),
-                sPath, NULL, NULL, SW_SHOWNORMAL);
+        HWND hOwner = m_pOwner ? m_pOwner->GetSafeHwnd() : NULL;
+        if (m_bOpenMode) {                               // 「更多 ...」选择窗：双击=打开条目（与子菜单条目同语义）v1.0.153
+            JumpItemOpen(hOwner, iSel);                  // v1.0.158 启动器型条目=带参启动宿主（任务栏点击同语义）
             return;
         }
-        ::ShellExecute(m_pOwner ? m_pOwner->GetSafeHwnd() : NULL, _T("open"),   // 定位选中文件（目录亦可 /select）
+        CString sPath = m_pPaths->GetAt(iSel);
+        ::ShellExecute(hOwner, _T("open"),               // 定位选中文件（目录亦可 /select）
             _T("explorer.exe"), _T("/select,") + sPath, _T(""), SW_SHOWNORMAL);
     }
+    // v1.0.158 条目打开：启动器型条目（sArgs 非空）=ShellExecute(宿主 exe, 参数)——与任务栏
+    // 点击同语义（如 MPlatform_QT 带工程参数启动）；其余=系统默认关联程序打开原路径
+    void JumpItemOpen(HWND a_hOwner, int a_iSel) {
+        if (a_iSel < 0 || a_iSel >= (int)m_pPaths->GetSize()) return;
+        CString sArgs = m_pArgs->GetAt(a_iSel);
+        if (!sArgs.IsEmpty()) {
+            HINSTANCE hInstJump = ::ShellExecute(a_hOwner, _T("open"), m_pTargets->GetAt(a_iSel), sArgs, NULL, SW_SHOWNORMAL);
+            if ((INT_PTR)hInstJump > 32) g_theCatalog.RecordLaunch(m_pTargets->GetAt(a_iSel));   // v1.0.208 启动器型条目埋点（宿主 exe；入口自滤）
+        } else {
+            ::ShellExecute(a_hOwner, _T("open"), m_pPaths->GetAt(a_iSel), NULL, NULL, SW_SHOWNORMAL);
+        }
+    }
     virtual void OnOK() { CDialog::OnOK(); }         // 回车关闭（无默认钮，重申缺省行为）
+    afx_msg void OnSize(UINT a_uType, int a_iCx, int a_iCy) {   // v1.0.158 列表/底栏随窗重排
+        if (m_list.GetSafeHwnd()) m_list.MoveWindow(6, 6, a_iCx - 12, a_iCy - 34);
+        if (m_stHint.GetSafeHwnd()) m_stHint.MoveWindow(6, a_iCy - 26, a_iCx - 12, 20);
+    }
+    afx_msg void OnGetMinMaxInfo(MINMAXINFO* a_pMMI) {          // v1.0.158 最小尺寸钳制
+        a_pMMI->ptMinTrackSize.x = QT_JUMPDLG_MIN_W;
+        a_pMMI->ptMinTrackSize.y = QT_JUMPDLG_MIN_H;
+    }
+    afx_msg void OnDestroy() {                       // v1.0.158 关闭即落盘几何+列宽（两种模式共用同一份）
+        if (m_list.GetSafeHwnd()) {
+            CRect rcWnd;
+            GetWindowRect(&rcWnd);
+            int iCol[3] = {m_list.GetColumnWidth(0), m_list.GetColumnWidth(1), m_list.GetColumnWidth(2)};
+            QtJumpDlgSaveGeom(&rcWnd, iCol);
+        }
+        CDialog::OnDestroy();
+    }
 protected:
     CString m_sProc;
     const CStringArray* m_pPaths;                    // 宿主数组直引（MFC 容器禁拷贝，只读存活于模态期）
     const CStringArray* m_pSrcs;
     const CArray<FILETIME,FILETIME&>* m_pFts;
+    const CStringArray* m_pTargets;                  // v1.0.158 条目 LNK 目标（启动器型=宿主 exe）
+    const CStringArray* m_pArgs;                     // v1.0.158 条目启动参数（非空=带参启动）
     CWnd* m_pOwner;
     BOOL m_bOpenMode;                                // TRUE=双击打开文件（更多窗）；FALSE=双击资源管理器定位（查看器窗）
     CListCtrl m_list;
@@ -5356,7 +5702,33 @@ protected:
 
 BEGIN_MESSAGE_MAP(CQtJumpListDlg, CDialog)
     ON_NOTIFY(NM_DBLCLK, QT_JUMPDLG_LIST, &CQtJumpListDlg::OnNMDblclkList)
+    ON_WM_SIZE()
+    ON_WM_GETMINMAXINFO()
+    ON_WM_DESTROY()
 END_MESSAGE_MAP()
+
+// v1.0.159 Jump List 全量选择窗共用弹出入口（窗口列表「更多 ...」与图标区「更多 ...」同款）：
+// 内存模板模态（不占 .rc；WS_THICKFRAME 可调、几何列宽走 QuickPos.ini [JumpListDlg]）
+static void QtJumpShowDlg(HWND a_hOwner,const CString& a_sProc,const CStringArray& a_aPaths,
+    const CStringArray& a_aSrcs,const CArray<FILETIME,FILETIME&>& a_aFts,
+    const CStringArray& a_aTargets,const CStringArray& a_aArgs)
+{
+    CQtJumpListDlg dlg(a_sProc,a_aPaths,a_aSrcs,a_aFts,a_aTargets,a_aArgs,NULL,TRUE);
+    BYTE byTpl[640] = {0};
+    DLGTEMPLATE* pTpl = (DLGTEMPLATE*)byTpl;
+    pTpl->style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | DS_MODALFRAME;   // 可调边框、几何走 QuickPos.ini
+    pTpl->cdit = 0;                                  // 无预置控件（列表/提示运行期创建）
+    pTpl->x = 0; pTpl->y = 0;
+    pTpl->cx = 300; pTpl->cy = 170;
+    WORD* pw = (WORD*)(pTpl + 1);
+    *pw++ = 0;                                       // 无菜单
+    *pw++ = 0;                                       // 预定义窗口类
+    CString sTitle;
+    sTitle.Format(QtLS(QT_TXT_JUMP_TITLE), (LPCTSTR)a_sProc);
+    for (int i = 0; i <= sTitle.GetLength(); i++) *pw++ = (WORD)sTitle.GetAt(i);
+    dlg.InitModalIndirect((LPCDLGTEMPLATE)pTpl, CWnd::FromHandle(a_hOwner));
+    dlg.DoModal();
+}
 
 // ==================== v1.0.152 「打开」子菜单懒填充 + 30s 会话缓存 ====================
 // 右键菜单构建期不再采集 Jump List（实测 devenv 行菜单弹出被拖到 ~1.1s，主源=快捷方式
@@ -5382,18 +5754,21 @@ void CMyWndListCtrl::EnsureJumpCollected(HWND a_hRep, const CString& a_sExe) {
     m_dwJumpTick = ::GetTickCount();
 }
 
-// 子菜单将展开：占位（首项 id 7 且单项）→ 超额首插「更多 ...」+最多 20 个文件条目+分隔线
-//（查看器项保持末位）；v1.0.153 子菜单最多直列最近 20 个文件（用户需求），超出走「更多」选择窗
+// 子菜单将展开：占位判据=「最近打开」子菜单 HMENU（v1.0.158 起 删除「最近打开的文件...」项、
+// 子菜单建期即空）→ 超额首插「更多 ...」+其下分隔线+最多 20 个文件条目；0 条插置灰空态提示项
+// （v1.0.153 子菜单最多直列最近 20 个文件（用户需求），超出走「更多」选择窗）
 void CMyWndListCtrl::OnInitMenuPopup(CMenu* pPopupMenu, UINT nIndex, BOOL bSysMenu) {
     CListCtrl::OnInitMenuPopup(pPopupMenu, nIndex, bSysMenu);
     if (bSysMenu || pPopupMenu == NULL) return;
-    if (pPopupMenu->GetMenuItemCount() != 1 || pPopupMenu->GetMenuItemID(0) != 7) return;   // 仅懒填充占位
-    if (m_sJumpExe.IsEmpty()) return;                    // exe 未解析行：仅查看器项（占位语义不回退）
+    if (m_hJumpMenu == NULL || pPopupMenu->GetSafeHmenu() != m_hJumpMenu) return;   // 仅「最近打开」子菜单（v1.0.158 HMENU 判据）
+    if (pPopupMenu->GetMenuItemCount() > 0) return;     // v1.0.179 幂等守卫：子菜单建期即空，非空=本轮已填——同轮菜单反复悬停重入 WM_INITMENUPOPUP 不再整组重插（否则每悬停一次多一份）
+    if (m_sJumpExe.IsEmpty()) return;                    // exe 未解析行：不采集不填充
     EnsureJumpCollected(m_hJumpRep, m_sJumpExe);
     const int iJumpMenuMax = 20;                         // 子菜单直列上限
     int iPos = 0;
     if ((int)m_aJumpCache.size() > iJumpMenuMax) {
         pPopupMenu->InsertMenu(iPos++, MF_STRING | MF_BYPOSITION, 8, QtLS(QT_TXT_JUMP_MORE));   // 超额首项固定「更多 ...」
+        pPopupMenu->InsertMenu(iPos++, MF_SEPARATOR | MF_BYPOSITION);                           // 「更多 ...」下方分隔线（v1.0.158）
     }
     int nShow = (int)m_aJumpCache.size() < iJumpMenuMax ? (int)m_aJumpCache.size() : iJumpMenuMax;
     for (int j = 0; j < nShow; j++) {
@@ -5401,7 +5776,7 @@ void CMyWndListCtrl::OnInitMenuPopup(CMenu* pPopupMenu, UINT nIndex, BOOL bSysMe
         sName.Replace(_T("&"), _T("&&"));                // 菜单助记符转义：文件名含 & 不误造快捷键
         pPopupMenu->InsertMenu(iPos++, MF_STRING | MF_BYPOSITION, 200 + j, sName);
     }
-    if (nShow > 0) pPopupMenu->InsertMenu(iPos, MF_SEPARATOR | MF_BYPOSITION);
+    if (nShow <= 0) pPopupMenu->AppendMenu(MF_STRING | MF_GRAYED, 0, QtLS(QT_TXT_JUMP_EMPTY_SUB));   // 空态置灰提示（命令 0 不产生动作）
 }
 
 // 右键「最近打开的文件」列表窗（v1.0.150 建，v1.0.151 改收预采集数据，v1.0.153 增打开模式）：
@@ -5413,30 +5788,20 @@ void CMyWndListCtrl::ShowJumpListDlg(HWND a_hRep, const CString& a_sExe, const s
     ::GetWindowThreadProcessId(a_hRep, &dwPid);
     CStringArray aPaths;
     CStringArray aSrcs;
+    CStringArray aTargets;
+    CStringArray aArgs;
     CArray<FILETIME,FILETIME&> aFts;
     for (size_t i = 0; i < a_aJump.size(); i++) {
         FILETIME ftOpen = a_aJump[i].ftOpen;           // CArray::Add 形参非 const 引用，先取局部副本
         aPaths.Add(a_aJump[i].sPath.c_str());
         aSrcs.Add(a_aJump[i].sCategory.c_str());
+        aTargets.Add(a_aJump[i].sTarget.c_str());      // 启动器型条目带目标/参数（带参启动=任务栏同语义）
+        aArgs.Add(a_aJump[i].sArgs.c_str());
         aFts.Add(ftOpen);
     }
     CString sName = PidImageName(dwPid);
     if (sName.IsEmpty()) sName = GetFileName(a_sExe);
-    CQtJumpListDlg dlg(sName, aPaths, aSrcs, aFts, m_pOwner, a_bOpenMode);
-    BYTE byTpl[640] = {0};
-    DLGTEMPLATE* pTpl = (DLGTEMPLATE*)byTpl;
-    pTpl->style = WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_CENTER;
-    pTpl->cdit = 0;                                  // 无预置控件（列表/提示运行期创建）
-    pTpl->x = 0; pTpl->y = 0;
-    pTpl->cx = 300; pTpl->cy = 170;
-    WORD* pw = (WORD*)(pTpl + 1);
-    *pw++ = 0;                                       // 无菜单
-    *pw++ = 0;                                       // 预定义窗口类
-    CString sTitle;
-    sTitle.Format(QtLS(QT_TXT_JUMP_TITLE), (LPCTSTR)sName);
-    for (int i = 0; i <= sTitle.GetLength(); i++) *pw++ = (WORD)sTitle.GetAt(i);
-    dlg.InitModalIndirect((LPCDLGTEMPLATE)pTpl, m_pOwner);
-    dlg.DoModal();
+    QtJumpShowDlg(m_pOwner ? m_pOwner->GetSafeHwnd() : NULL, sName, aPaths, aSrcs, aFts, aTargets, aArgs);
 }
 
 void CMyWndListCtrl::OnNMRclick(NMHDR* pNMHDR, LRESULT* pResult) {
@@ -5473,14 +5838,15 @@ void CMyWndListCtrl::OnNMRclick(NMHDR* pNMHDR, LRESULT* pResult) {
     CStringArray aDocs;
     if (bHasExe) CollectRecentDocs(sExe, aDocs);
     // v1.0.152：菜单构建不再同步采集 Jump List（实测右键→菜单弹出被拖到 ~1.1s，主源=快捷方式
-    // 反查全扫）。「打开」子菜单放第一位、初始仅含完整列表窗项（首项 id 7 单项=懒填充标记），
-    // 文件条目改在 OnInitMenuPopup（子菜单将展开时）填充（EnsureJumpCollected，30s 会话缓存）
+    // 反查全扫）。「最近打开」子菜单居第一位（v1.0.157 按用户需求删除 v1.0.151 的「打开」子菜单）。
+    // v1.0.158 按用户需求删除子菜单内「最近打开的文件(&J)...」项：子菜单建期即空、HMENU 存入
+    // m_hJumpMenu 作懒填充判据（OnInitMenuPopup 展开时填充，EnsureJumpCollected 30s 会话缓存）
     CMenu menu;
     if (!menu.CreatePopupMenu()) { if (m_pOwner) m_pOwner->m_bCtxMenuOpen = FALSE; return; }
-    CMenu menuSub;
-    if (bHasExe && menuSub.CreatePopupMenu()) {
-        menuSub.AppendMenu(MF_STRING, 7, QtLS(QT_TXT_WR_JUMPLIST));   // 占位：展开时插入 200+i 文件条目
-        menu.AppendMenu(MF_POPUP, (UINT_PTR)menuSub.GetSafeHmenu(), QtLS(QT_TXT_WR_OPEN_SUB));   // 第一位
+    CMenu menuRecent;                                   // v1.0.157「最近打开」子菜单（唯一子菜单，居第一位）
+    if (bHasExe && menuRecent.CreatePopupMenu()) {
+        menu.AppendMenu(MF_POPUP, (UINT_PTR)menuRecent.GetSafeHmenu(), QtLS(QT_TXT_WR_RECENT_SUB));   // 空占位，展开时懒填充（200+i/8 命令分发不变）
+        m_hJumpMenu = menuRecent.GetSafeHmenu();
     }
     menu.AppendMenu(MF_STRING, 1, QtLS(QT_TXT_WR_CLOSE));
     menu.AppendMenu(MF_STRING | (bHasExe ? 0 : MF_GRAYED), 2, QtLS(QT_TXT_WR_RUN));
@@ -5504,6 +5870,7 @@ void CMyWndListCtrl::OnNMRclick(NMHDR* pNMHDR, LRESULT* pResult) {
     int iCmd = menu.TrackPopupMenu(TPM_RETURNCMD | TPM_RIGHTBUTTON, pntMenu.x, pntMenu.y, this);
     if (m_pOwner) m_pOwner->m_bCtxMenuOpen = FALSE;
     PostMessage(WM_NULL);
+    m_hJumpMenu = NULL;                                  // 菜单已毁（含子菜单），判据句柄失效（v1.0.158）
     switch (iCmd) {
     case 1:                                              // 关闭：组行=遍历组员 CloseWndSafe（Q4）
         if (bGroup) {
@@ -5537,10 +5904,6 @@ void CMyWndListCtrl::OnNMRclick(NMHDR* pNMHDR, LRESULT* pResult) {
     case 6:                                              // 自动排序：按进程名重排稳定序并落盘 2026.11.25
         AutoSortByProcessName();
         break;
-    case 7:                                              // 最近打开的文件：任务栏右键同源 Jump List（「打开」子菜单末项）2026.11.26
-        EnsureJumpCollected(hRep, sExe);                 // v1.0.152 懒采集兜底（正常路径子菜单展开时已采）
-        ShowJumpListDlg(hRep, sExe, m_aJumpCache, FALSE);
-        break;
     case 8:                                              // 更多 ...：>20 条时首项，弹全量历史文件选择窗（双击打开）v1.0.153
         EnsureJumpCollected(hRep, sExe);
         ShowJumpListDlg(hRep, sExe, m_aJumpCache, TRUE);
@@ -5550,9 +5913,16 @@ void CMyWndListCtrl::OnNMRclick(NMHDR* pNMHDR, LRESULT* pResult) {
             ::ShellExecute(m_pOwner ? m_pOwner->GetSafeHwnd() : NULL, _T("open"),
                 aDocs[iCmd - 100], NULL, NULL, SW_SHOWNORMAL);   // 系统默认关联程序打开（FR-2.5）
         }
-        if (iCmd >= 200 && iCmd - 200 < (int)m_aJumpCache.size()) {    // 「打开」子菜单条目：默认关联程序打开（与 Recent 段同式）2026.11.26
-            ::ShellExecute(m_pOwner ? m_pOwner->GetSafeHwnd() : NULL, _T("open"),
-                CString(m_aJumpCache[iCmd - 200].sPath.c_str()), NULL, NULL, SW_SHOWNORMAL);
+        if (iCmd >= 200 && iCmd - 200 < (int)m_aJumpCache.size()) {    // 「最近打开」子菜单条目：v1.0.158 启动器型带参启动（任务栏同语义），其余默认关联打开
+            const QT_JUMP_ITEM& rIt = m_aJumpCache[iCmd - 200];
+            if (!rIt.sArgs.empty()) {
+                HINSTANCE hInstJump = ::ShellExecute(m_pOwner ? m_pOwner->GetSafeHwnd() : NULL, _T("open"),
+                    CString(rIt.sTarget.c_str()), CString(rIt.sArgs.c_str()), NULL, SW_SHOWNORMAL);
+                if ((INT_PTR)hInstJump > 32) g_theCatalog.RecordLaunch(CString(rIt.sTarget.c_str()));   // v1.0.208 启动器型条目埋点（宿主 exe；入口自滤非 exe/相对路径）
+            } else {
+                ::ShellExecute(m_pOwner ? m_pOwner->GetSafeHwnd() : NULL, _T("open"),
+                    CString(rIt.sPath.c_str()), NULL, NULL, SW_SHOWNORMAL);
+            }
         }
         break;
     }
@@ -5560,15 +5930,17 @@ void CMyWndListCtrl::OnNMRclick(NMHDR* pNMHDR, LRESULT* pResult) {
 
 // ==================== 窗口列表稳定序 + 行内拖拽换位 2026.10.28（v1.0.68 缺陷③） ====================
 
-// 读 Config.ini [WndList] 顺序键（Init 后一次；键=窗口标题，值=登记序）。
-// 键用标题而非 hwnd：hwnd 每次启动重排无记忆性，标题跨会话稳定（同标题窗口合并取首个，
-// 顺序覆盖键按计划约定）。缺键=首次使用，EnumWindows z 序即初始序（见 Refresh 追加逻辑）
+// 读 Config.ini [WndList] 顺序键（Init 后一次；键=窗口标题，值=登记序；Manual=手动序固化标志
+// v1.0.171）。键用标题而非 hwnd：hwnd 每次启动重排无记忆性，标题跨会话稳定（同标题窗口合并取首个，
+// 顺序覆盖键按计划约定）。缺键=首次使用，EnumWindows z 序即初始序（见 Refresh 插入逻辑）
 void CMyWndListCtrl::LoadOrder() {
     m_aOrder.RemoveAll();
     m_bOrderDirty = FALSE;
+    m_bManualOrder = FALSE;                         // 缺省自动双键插入模式；下方读 [WndList]Manual 覆盖
     if (!m_pOwner) return;
     CIniFile iniFile;
     if (!iniFile.Load(GetAppExePath() + _T("Config.ini"))) return;
+    m_bManualOrder = iniFile.GetInt(_T("WndList"), _T("Manual"), 0) ? TRUE : FALSE;  // v1.0.171 跨会话保持手动序
     int iCnt = iniFile.GetInt(_T("WndList"), _T("Count"), 0);
     if (iCnt <= 0 || iCnt > 512) return;                // 防御异常配置
     for (int i = 0; i < iCnt; i++) {
@@ -5620,6 +5992,7 @@ void CMyWndListCtrl::SaveOrder() {
         // 追加新节（文件末尾；剔除后不存在同名节，无重复风险）
         pData->Add(_T("[WndList]"));
         pData->Add(Format(_T("Count=%d"), (int)m_aOrder.GetSize()));
+        pData->Add(Format(_T("Manual=%d"), m_bManualOrder ? 1 : 0));   // 手动序固化标志（v1.0.171）
         for (int i = 0; i < (int)m_aOrder.GetSize(); i++) {
             TCHAR szTitle[256] = {0};
             ::GetWindowText(m_aOrder[i], szTitle, 256);
@@ -5641,6 +6014,34 @@ int CMyWndListCtrl::OrderRank(HWND a_hWnd) {
         if (m_aOrder[i] == a_hWnd) return i;
     }
     return 0x7FFFFFFF;
+}
+
+// 新窗双键排序插入位次（v1.0.171）：第一键=进程名（exe 映像名，解析失败回退窗口标题，
+// 与 AutoSortByProcessName 同源同回退），第二键=窗口标题；均为 CompareNoCase 不分大小写。
+// 从 m_aOrder 头起找第一个「新窗键<既有键」的位置插其前——既有项相对序不变（稳定插入），
+// 无更靠前项=返回末尾。m_bManualOrder=TRUE 时不调用（新窗恒追加尾，见 Refresh）。
+int CMyWndListCtrl::SortedInsertIndex(HWND a_hWnd) {
+    CString sExe = WndExeKey(a_hWnd);                   // 进程名键（带会话缓存）
+    CString sNewName = sExe.IsEmpty() ? CString() : GetFileName(sExe);
+    TCHAR szNewTitle[256] = {0};
+    ::GetWindowText(a_hWnd, szNewTitle, 256);
+    CString sNewTitle = szNewTitle;
+    if (sNewName.IsEmpty()) sNewName = sNewTitle;       // exe 解析失败：标题顶进程名键（同自动排序回退）
+    for (int i = 0; i < (int)m_aOrder.GetSize(); i++) {
+        HWND hIt = m_aOrder[i];
+        CString sItExe = WndExeKey(hIt);
+        CString sItName = sItExe.IsEmpty() ? CString() : GetFileName(sItExe);
+        TCHAR szItTitle[256] = {0};
+        ::GetWindowText(hIt, szItTitle, 256);
+        CString sItTitle = szItTitle;
+        if (sItName.IsEmpty()) sItName = sItTitle;
+        int iCmp = sNewName.CompareNoCase(sItName);     // 第一次排序：进程名
+        if (iCmp < 0) return i;                         // 新窗进程名靠前→插此行前
+        if (iCmp > 0) continue;
+        iCmp = sNewTitle.CompareNoCase(sItTitle);       // 第二次排序：窗口名（进程名相同才比到）
+        if (iCmp < 0) return i;
+    }
+    return (int)m_aOrder.GetSize();                     // 未命中=排尾
 }
 
 // FR-2 右键「自动排序」2026.11.25：按进程名（exe 映像名）升序重排稳定序。
@@ -5680,6 +6081,7 @@ void CMyWndListCtrl::AutoSortByProcessName() {
         }
     }
     m_bOrderDirty = TRUE;
+    m_bManualOrder = FALSE;                         // 显式自动排序=恢复双键插入模式（v1.0.171）
     SaveOrder();                                        // 顺序落盘（拖拽落定同链路）
     Refresh();                                          // 立即重建显示行（折叠态/前台带一并校准）
 }
@@ -5802,6 +6204,7 @@ void CMyWndListCtrl::FinishDrag(BOOL a_bDrop) {
             }
             m_bOrderDirty = TRUE;
             bReordered = TRUE;
+            m_bManualOrder = TRUE;                   // 手动序固化（v1.0.171）：此后新窗只追加尾，自动逻辑不再动序
         }
     }
     // 清态必须在 Refresh 之前：Refresh 入口守卫认 m_bDragging/m_bDragMoved，先刷后清
@@ -6684,8 +7087,8 @@ void CQuickToolDlg::CreateGroupCtrl(QT_ICON_GROUP* a_pGroup,int a_iIdx){
     a_pGroup->pDrop->SetOwner(this);
     a_pGroup->pDrop->SetGroupIdx(a_iIdx);
     a_pGroup->pDrop->Register(a_pGroup->pList);
-    // 提权态经典 WM_DROPFILES 兜底投递放行（v1.0.119，同 OnInitDialog 三类目标窗）
-    ::ChangeWindowMessageFilterEx(a_pGroup->pList->GetSafeHwnd(), WM_DROPFILES, MSGFLT_ALLOW, NULL);
+    // 提权态经典 WM_DROPFILES 兜底投递放行（v1.0.213 起进程级三链全放行，
+    // 同 OnInitDialog，此处逐窗放行不再需要）
 
     // 分组条（名称显示+拖高度+右键管理）
     a_pGroup->hBar=::CreateWindowEx(0,QT_GROUPBAR_CLASS,_T(""),WS_CHILD|WS_VISIBLE,
@@ -7257,7 +7660,9 @@ void CQuickToolDlg::AddIconFromDrop(CStringArray& a_aFiles,int a_iGroup,int a_iI
             for(int iTry=2;FileExists(sDir+sLnkName);iTry++)
                 sLnkName=Format(_T("%s_%d.lnk"),sName,iTry);
             sLnkPath=sDir+sLnkName;
-            if(!CopyFile(sFile,sLnkPath,FALSE)) continue;
+            // 已有 .lnk 也走 CreateShortcut：补填起始位置=目标所在目录（v1.0.194 用户需求；
+            // 解析失败内部回退直接复制保留原字段，命名去重逻辑不受影响）2026.12.08
+            if(!CreateShortcut(sFile,sLnkPath)) continue;
         } else if(FileExists(sFile)||DirectoryExists(sFile)){
             // 非快捷方式：自动创建快捷方式（图标与原文件一致）
             CString sName=GetFileNameExtend(sFile,false);
@@ -7422,8 +7827,8 @@ LRESULT CQuickToolDlg::OnIconBarLaunch(WPARAM wParam, LPARAM lParam) {
 LRESULT CQuickToolDlg::OnFirstShowRefresh(WPARAM a_wParam, LPARAM a_lParam){   // 参数补 a_ 前缀（FR-6.13）2026.11.06
     UNREFERENCED_PARAMETER(a_wParam);
     UNREFERENCED_PARAMETER(a_lParam);
+    SetTimer(4,5000,NULL);      // v1.0.93 预建搜索池计时；v1.0.188 提到树刷新之前（OnRefresh 全量逐文件图标提取秒级，先挂表池就绪更早）；ID=4 按窗口分域与列表控件 QT_ICON_DRAG_TIMER 不冲突
     OnRefresh();
-    SetTimer(4,5000,NULL);      // v1.0.93 预建搜索池一次性计时（R4/NFR-3：首次点开零等待；ID=4 按窗口分域与列表控件 QT_ICON_DRAG_TIMER 不冲突）
     return 0;
 }
 
@@ -7967,78 +8372,297 @@ static void AppendGroupMenuItems(CMenu& a_menu,int a_iGroupCount){
     a_menu.AppendMenu(uFlags,ID_POPMENU_GRP_DELETE,QtLS(QT_TXT_GRP_DELETE));
 }
 
-// 菜单首帧强制重绘回调（2026.11.23）：挂队列方案（AttachThreadInput 不抢前台）弹出的
-// TrackPopupMenu 菜单实测首帧只画空框——非前台线程弹菜单系统跳过初绘，菜单项要等鼠标
-// 划过触发重绘才现形。治法：弹出前挂一次性线程定时器（无窗定时器，回调由模态泵派发，
-// TrackPopupMenu 循环会分发非输入类消息），到点找到本线程 #32768 菜单窗整体补刷一次，
-// 不动前台/激活纯重绘（查找惯例同 QtMenuEnumProc：模态期本线程菜单窗唯一）
+// 菜单首帧强制重绘回调（v1.0.162 根治版）：右键菜单弹出后菜单项不可见、鼠标移动才现形
+// （用户多轮实报）。根因=非前台/无初绘状态下菜单窗不会自发整幅重绘；PostMessage 直投
+// WM_MOUSEMOVE 只画高亮条（绕过菜单跟踪管线），唯有**系统级真实鼠标移动**能驱动跟踪
+// 管线完成整幅初绘（用户手动移动鼠标即此机理）。治法=光标 1px 微移后归位（SetCursorPos
+// 净位移为零、肉眼不可感知），系统即产生真实 WM_MOUSEMOVE 驱动菜单完成初绘；RDW 兜底。
+// 30ms/150ms 两次触发
 static void CALLBACK QtMenuFirstPaintProc(HWND a_hWnd,UINT a_uMsg,UINT_PTR a_idEvent,DWORD a_dwTime){
     UNREFERENCED_PARAMETER(a_hWnd);UNREFERENCED_PARAMETER(a_uMsg);UNREFERENCED_PARAMETER(a_dwTime);
     ::KillTimer(NULL,a_idEvent);                        // 一次性：触发即拆（SetTimer(NULL,0,..) 之 id 以回调实参为准）
     HWND hMenu=NULL;
     while((hMenu=::FindWindowEx(NULL,hMenu,_T("#32768"),NULL))!=NULL){
         if(::GetWindowThreadProcessId(hMenu,NULL)==::GetCurrentThreadId() && ::IsWindowVisible(hMenu)){
-            ::RedrawWindow(hMenu,NULL,NULL,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN|RDW_UPDATENOW);
+            POINT pt;                                   // 光标 1px 微移归位：产生系统级鼠标移动驱动菜单初绘
+            if(::GetCursorPos(&pt)){
+                ::SetCursorPos(pt.x+1,pt.y);
+                ::SetCursorPos(pt.x,pt.y);
+            }
+            ::RedrawWindow(hMenu,NULL,NULL,RDW_INVALIDATE|RDW_UPDATENOW);
             break;
         }
     }
 }
 
-// 图标区右键菜单（图标项菜单 + 分组管理项）2026.10.20/10.26
+// v1.0.159 图标区 lnk→目标 exe 全路径（直读 .lnk 存储目标，不做 Resolve 追踪防失联目标阻塞；
+// 目标非 .exe 返回空=该项不加「最近打开」子菜单）。COM 已由 AfxOleInit 初始化
+static CString QtResolveLnkExe(const CString& a_sLnk);   // 前置声明（实现于 ShowGroupMenu 之后）
+
+// 图标区右键菜单（「最近打开」子菜单 + 图标项菜单 + 分组管理项）2026.10.20/10.26；v1.0.159 加「最近打开」
 void CQuickToolDlg::ShowIconMenu(int a_iGroup,int a_iIndex,CPoint a_pntClient){
     m_iIconMouseGroup=a_iGroup;
     m_iIconMouseItem=a_iIndex;
+    m_hIconJumpMenu=NULL;
+    m_sIconJumpExe.Empty();
     CMenu menu;
     menu.CreatePopupMenu();
+    CMenu menuRecent;                                   // 「最近打开」子菜单（首项占位，展开时懒填充，同窗口列表）
+    QT_ICON_GROUP* pGroup=GetIconGroup(a_iGroup);
+    if(pGroup&&a_iIndex>=0&&a_iIndex<(int)pGroup->aLnks.GetSize()){
+        CString sExe=QtResolveLnkExe(pGroup->aLnks[a_iIndex]);
+        if(!sExe.IsEmpty()&&menuRecent.CreatePopupMenu()){
+            m_sIconJumpExe=sExe;
+            menu.AppendMenu(MF_POPUP,(UINT_PTR)menuRecent.GetSafeHmenu(),QtLS(QT_TXT_WR_RECENT_SUB));
+            m_hIconJumpMenu=menuRecent.GetSafeHmenu();
+        }
+    }
     menu.AppendMenu(MF_STRING,ID_POPMENU_ICON_OPENFOLDER,QtLS(QT_TXT_ICON_OPEN));
+    menu.AppendMenu(MF_STRING,ID_POPMENU_ICON_COPY_PATH,QtLS(QT_TXT_ICON_COPY_PATH));   // 复制 lnk 指向的目标文件路径 2026.12.09
     menu.AppendMenu(MF_STRING,ID_POPMENU_ICON_PROPERTY,QtLS(QT_TXT_ICON_PROPERTY));     // 修改目标/路径/图标 2026.10.21
     menu.AppendMenu(MF_STRING,ID_POPMENU_ICON_DELETE,QtLS(QT_TXT_ICON_DELETE));
     menu.AppendMenu(MF_SEPARATOR);
     AppendGroupMenuItems(menu,GetIconGroupCount());    // 分组管理项（添加/重命名/删除）2026.10.26
-    QT_ICON_GROUP* pGroup=GetIconGroup(a_iGroup);
     if(pGroup&&pGroup->pList&&pGroup->pList->GetSafeHwnd()){
         pGroup->pList->ClientToScreen(&a_pntClient);   // 列表客户区坐标→屏幕（弹菜单定位）
     }else{
         ClientToScreen(&a_pntClient);
     }
-    // 右键菜单稳定弹出（2026.11.09）：此前 SetForegroundWindow(面板) 抢前台——本机窗口
-    // 管控随即将前台切走，TrackPopupMenu 因属主前台丢失而秒退（沙箱重现菜单存活仅
-    // ~100ms 且 QTL_log 无自伤动作，用户实报「右键菜单自动消失」）。改经典挂队列方案：
-    // AttachThreadInput 挂到当前前台线程共享输入状态后直接弹菜单，不抢前台——前台不动
-    // =管控无感=菜单稳定；点菜单外/ESC 收起依赖共享队列保持，收尾 WM_NULL 惯例保留
+    // 右键菜单空白修复 v2（2026.11.29 用户复报 v1.0.159 改 SetForegroundWindow 后仍空白；
+    // v1.0.158 挂队列+补首帧款亦空白）。与用户实测正常的窗口列表右键完全同构：
+    // ①AttachThreadInput 挂当前前台线程共享输入态（使 SetForegroundWindow 在前台权限被
+    //   管控压制时也真正生效），②SetForegroundWindow(本窗) 后弹菜单（系统做完整初绘），
+    // ③弹出 owner=分组列表控件本体+TPM_RETURNCMD（窗口列表同款），收尾 WM_NULL；
+    // ④补首帧定时器 30ms/150ms 双保险（前台获取失败时强制重绘菜单窗）
     HWND hFore=::GetForegroundWindow();
     DWORD dwForeTid=hFore?::GetWindowThreadProcessId(hFore,NULL):0;
     DWORD dwMyTid=::GetCurrentThreadId();
     BOOL bAttached=FALSE;
     if(dwForeTid && dwForeTid!=dwMyTid) bAttached=::AttachThreadInput(dwMyTid,dwForeTid,TRUE);
     m_bCtxMenuOpen=TRUE;                                // 弹出期贴边不收缩 2026.10.31
-    ::SetTimer(NULL,0,30,QtMenuFirstPaintProc);         // 弹出瞬间模态泵派发回调补首帧初绘（治空框菜单）2026.11.23
-    menu.TrackPopupMenu(TPM_LEFTALIGN|TPM_RIGHTBUTTON,a_pntClient.x,a_pntClient.y,this);
+    SetForegroundWindow();
+    ::SetTimer(NULL,0,30,QtMenuFirstPaintProc);         // 双保险：30ms 补首帧
+    ::SetTimer(NULL,0,150,QtMenuFirstPaintProc);        // 双保险：150ms 再补
+    CWnd* pMenuOwner=(pGroup&&pGroup->pList&&pGroup->pList->GetSafeHwnd())?(CWnd*)pGroup->pList:(CWnd*)this;
+    UINT uCmd=menu.TrackPopupMenu(TPM_RETURNCMD|TPM_RIGHTBUTTON|TPM_LEFTALIGN,a_pntClient.x,a_pntClient.y,pMenuOwner);
     m_bCtxMenuOpen=FALSE;
     if(bAttached) ::AttachThreadInput(dwMyTid,dwForeTid,FALSE);
     PostMessage(WM_NULL);
+    m_hIconJumpMenu=NULL;                               // 菜单已毁，判据句柄失效
+    switch(uCmd){
+    case 8:                                             // 「更多 ...」：全量历史选择窗
+        OnIconJumpMore();
+        break;
+    case ID_POPMENU_ICON_OPENFOLDER:  OnPopmenuIconOpenFolder(); break;
+    case ID_POPMENU_ICON_COPY_PATH:   OnPopmenuIconCopyPath();   break;
+    case ID_POPMENU_ICON_PROPERTY:    OnPopmenuIconProperty();   break;
+    case ID_POPMENU_ICON_DELETE:      OnPopmenuIconDelete();     break;
+    case ID_POPMENU_GRP_ADD:          OnPopmenuGrpAdd();         break;
+    case ID_POPMENU_GRP_RENAME:       OnPopmenuGrpRename();      break;
+    case ID_POPMENU_GRP_DELETE:       OnPopmenuGrpDelete();      break;
+    default:
+        if(uCmd>=200) OnIconJumpItem(uCmd);             // 「最近打开」条目（越界由 OnIconJumpItem 内部滤）
+        break;                                          // 0=点菜单外/ESC 收起：无动作
+    }
 }
 
 // 分组管理右键菜单（分组条/分组空白处右键）2026.10.26
+// v1.0.168 用户复报"无图标选中（空白处）菜单项不显示、有图标选中则正常"：对齐实测正常的
+// ShowIconMenu 机制——弹出 owner=分组列表控件本体+TPM_RETURNCMD 分发（v1.0.160 轮图标菜单
+// 即靠 owner 迁移转好，本函数此前仍保留 owner=主对话框旧形态，命令经 RETURNCMD switch
+// 直调处理函数与 ShowIconMenu 尾部同款）
 void CQuickToolDlg::ShowGroupMenu(int a_iGroup,CPoint a_pntScreen){
     m_iIconMouseGroup=a_iGroup;
     m_iIconMouseItem=-1;
-    if(!GetIconGroup(a_iGroup)) return;
+    QT_ICON_GROUP* pGroup=GetIconGroup(a_iGroup);
+    if(!pGroup) return;
     CMenu menu;
     menu.CreatePopupMenu();
     AppendGroupMenuItems(menu,GetIconGroupCount());
-    // 同 ShowIconMenu 挂队列方案（不抢前台，防管控切前台致菜单秒退）2026.11.09
+    // 菜单空白修复 v2 同 ShowIconMenu（2026.11.29）：挂前台线程+SetForegroundWindow 后弹菜单
+    // （系统完整初绘）+补首帧定时器双保险，收尾 WM_NULL 惯例保留
     HWND hFore=::GetForegroundWindow();
     DWORD dwForeTid=hFore?::GetWindowThreadProcessId(hFore,NULL):0;
     DWORD dwMyTid=::GetCurrentThreadId();
     BOOL bAttached=FALSE;
     if(dwForeTid && dwForeTid!=dwMyTid) bAttached=::AttachThreadInput(dwMyTid,dwForeTid,TRUE);
     m_bCtxMenuOpen=TRUE;                               // 弹出期贴边不收缩 2026.10.31
-    ::SetTimer(NULL,0,30,QtMenuFirstPaintProc);        // 弹出瞬间模态泵派发回调补首帧初绘（治空框菜单）2026.11.23
-    menu.TrackPopupMenu(TPM_LEFTALIGN|TPM_RIGHTBUTTON,a_pntScreen.x,a_pntScreen.y,this);
+    SetForegroundWindow();
+    ::SetTimer(NULL,0,30,QtMenuFirstPaintProc);        // 双保险：30ms 补首帧
+    ::SetTimer(NULL,0,150,QtMenuFirstPaintProc);       // 双保险：150ms 再补
+    CWnd* pMenuOwner=(pGroup->pList&&pGroup->pList->GetSafeHwnd())?(CWnd*)pGroup->pList:(CWnd*)this;   // 与 ShowIconMenu 同：owner=列表控件
+    UINT uCmd=menu.TrackPopupMenu(TPM_RETURNCMD|TPM_RIGHTBUTTON|TPM_LEFTALIGN,a_pntScreen.x,a_pntScreen.y,pMenuOwner);
     m_bCtxMenuOpen=FALSE;
     if(bAttached) ::AttachThreadInput(dwMyTid,dwForeTid,FALSE);
     PostMessage(WM_NULL);
+    switch(uCmd){                                      // v1.0.168 RETURNCMD 分发（同 ShowIconMenu 尾部）
+    case ID_POPMENU_GRP_ADD:          OnPopmenuGrpAdd();         break;
+    case ID_POPMENU_GRP_RENAME:       OnPopmenuGrpRename();     break;
+    case ID_POPMENU_GRP_DELETE:       OnPopmenuGrpDelete();     break;
+    default:                          break;                    // 0=点菜单外/ESC 收起：无动作
+    }
+}
+
+// v1.0.159 图标区 lnk→目标 exe 全路径（直读 .lnk 存储目标，不做 Resolve 追踪防失联目标阻塞；
+// 目标非 .exe 返回空=该项不加「最近打开」子菜单）。COM 已由 AfxOleInit 初始化
+static CString QtResolveLnkExe(const CString& a_sLnk){
+    CString sExe;
+    IShellLink* psl=NULL;
+    if(FAILED(::CoCreateInstance(CLSID_ShellLink,NULL,CLSCTX_INPROC_SERVER,IID_IShellLink,(LPVOID*)&psl))||!psl) return sExe;
+    IPersistFile* ppf=NULL;
+    if(SUCCEEDED(psl->QueryInterface(IID_IPersistFile,(LPVOID*)&ppf))&&ppf){
+        USES_CONVERSION;
+        if(SUCCEEDED(ppf->Load(T2COLE(a_sLnk),STGM_READ))){
+            TCHAR szTarget[MAX_PATH*2]={0};
+            WIN32_FIND_DATA wfdT;
+            if(SUCCEEDED(psl->GetPath(szTarget,MAX_PATH*2,&wfdT,0))&&szTarget[0]){
+                int iLen=lstrlen(szTarget);
+                if(iLen>=4&&lstrcmpi(szTarget+iLen-4,_T(".exe"))==0) sExe=szTarget;
+            }
+        }
+        ppf->Release();                                // COM 接口全路径 Release
+    }
+    psl->Release();
+    return sExe;
+}
+
+// v1.0.159 图标区「最近打开」缓存采集（exe 键 30s，与窗口列表 EnsureJumpCollected 同式）：
+// 先经 .lnk 反查显式 AppID 读哈希落盘（与任务栏同源），无则 exe 路径哈希多候选回退
+// v1.0.163 目标 exe 正在运行 → 找其主窗（toolhelp 快照按全路径匹配，再取可见主窗）；
+// 找不到/未运行返回 NULL。图标区「最近打开」优先走此路=与任务列表右键完全同源同序
+static HWND QtFindRunningExeMainWindow(const CString& a_sExe){
+    HANDLE hSnap=::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
+    if(hSnap==INVALID_HANDLE_VALUE) return NULL;
+    PROCESSENTRY32W pe;
+    pe.dwSize=sizeof(pe);
+    CString sWantBase=GetFileName(a_sExe);
+    sWantBase.MakeLower();
+    HWND hMain=NULL;
+    BOOL bHave=::Process32FirstW(hSnap,&pe);
+    while(bHave && !hMain){
+        CString sImg=pe.szExeFile;
+        sImg.MakeLower();
+        if(sImg==sWantBase){                            // 映像名快筛，再全路径精确比对
+            HANDLE hProc=::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pe.th32ProcessID);
+            if(hProc){
+                wchar_t szPath[MAX_PATH*2]={0};
+                DWORD dwLen=MAX_PATH*2;
+                if(::QueryFullProcessImageNameW(hProc,0,szPath,&dwLen)){
+                    CString sRun(szPath);
+                    if(sRun.CompareNoCase(a_sExe)==0) hMain=QtJumpFindMainWindow(pe.th32ProcessID);
+                }
+                ::CloseHandle(hProc);
+            }
+        }
+        bHave=::Process32NextW(hSnap,&pe);
+    }
+    ::CloseHandle(hSnap);
+    return hMain;
+}
+
+void CQuickToolDlg::EnsureIconJumpCollected(){
+    if(m_sIconJumpExe.IsEmpty()){ m_aIconJumpCache.clear(); return; }
+    DWORD dwNow=::GetTickCount();
+    if(m_sIconJumpKey.CompareNoCase(m_sIconJumpExe)==0
+       && dwNow>=m_dwIconJumpTick && dwNow-m_dwIconJumpTick<30000) return;   // 命中缓存
+    m_aIconJumpCache.clear();
+    // ① 目标 exe 正在运行：找其主窗按进程读（QtJumpReadByProcess 全链=显式 AppID/.lnk 反查/
+    //    路径哈希/目标精确匹配，与任务列表右键完全同源同序；v1.0.163 修图标区少读两级致
+    //    MPlatform_QT 等仅经显式 AppID/目标匹配落盘的应用在图标区空列表）
+    HWND hMain=QtFindRunningExeMainWindow(m_sIconJumpExe);
+    if(hMain && QtJumpReadByProcess(hMain,std::wstring(m_sIconJumpExe.GetString()),m_aIconJumpCache)
+       && !m_aIconJumpCache.empty()){
+        m_sIconJumpKey=m_sIconJumpExe;
+        m_dwIconJumpTick=::GetTickCount();
+        return;
+    }
+    m_aIconJumpCache.clear();
+    // ② 未运行/读失败：lnk 反查显式 AppID 读哈希落盘
+    std::wstring sAppId;
+    if(QtJumpResolveAppIdByShortcut(std::wstring(m_sIconJumpExe.GetString()),sAppId))
+        QtJumpReadByAppId(sAppId,m_aIconJumpCache);
+    // ③ 路径哈希多候选（KNOWNFOLDER 归一）
+    if(m_aIconJumpCache.empty())
+        QtJumpReadByExePath(std::wstring(m_sIconJumpExe.GetString()),m_aIconJumpCache);
+    // ④ 目标精确匹配（v1.0.158 第③级半：启动器型宿主无 AppID 无路径哈希落盘时，取「条目
+    //    目标==该 exe」最多的落盘文件全量返回）
+    if(m_aIconJumpCache.empty())
+        QtJumpReadByTargetExe(std::wstring(m_sIconJumpExe.GetString()),m_aIconJumpCache);
+    m_sIconJumpKey=m_sIconJumpExe;
+    m_dwIconJumpTick=::GetTickCount();
+}
+
+// v1.0.159 图标区「最近打开」子菜单懒填充（判据=m_hIconJumpMenu；展开时经 30s 缓存采集）：
+// >20 条首插「更多 ...」(id 8)+紧邻分隔线，最多直列 20 条 (id 200+i，& 转义)，0 条置灰空态。
+// v1.0.160 起由 CMyIconListCtrl::OnInitMenuPopup 委托调用（弹出 owner=分组列表控件，
+// WM_INITMENUPOPUP 直达控件，与窗口列表右键同构）
+void CQuickToolDlg::IconJumpInitMenuPopup(CMenu* pPopupMenu,UINT nIndex,BOOL bSysMenu){
+    EdgeLog(_T("JumpFillEnter sys=%d popup=0x%p jump=0x%p exeEmpty=%d"),   // 填充尝试取证（QTL_log.flag 门控）：区分懒填充委托/树急切构建期两路触发 v1.0.170
+            bSysMenu?1:0,(void*)(pPopupMenu?pPopupMenu->GetSafeHmenu():NULL),
+            (void*)m_hIconJumpMenu,m_sIconJumpExe.IsEmpty()?1:0);
+    if(bSysMenu||pPopupMenu==NULL) return;
+    if(m_hIconJumpMenu==NULL||pPopupMenu->GetSafeHmenu()!=m_hIconJumpMenu) return;   // 仅「最近打开」子菜单
+    if(pPopupMenu->GetMenuItemCount()>0) return;        // v1.0.179 幂等守卫：子菜单建期即空，非空=本轮已填——同轮菜单反复悬停重入 WM_INITMENUPOPUP 不再整组重插（否则每悬停一次多一份）
+    if(m_sIconJumpExe.IsEmpty()) return;
+    EnsureIconJumpCollected();
+    EdgeLog(_T("IconJumpFill cache=%d"),(int)m_aIconJumpCache.size());   // 填充取证（QTL_log.flag 门控）v1.0.164
+    const int iJumpMenuMax=20;                          // 子菜单直列上限（同窗口列表）
+    int iPos=0;
+    if((int)m_aIconJumpCache.size()>iJumpMenuMax){
+        pPopupMenu->InsertMenu(iPos++,MF_STRING|MF_BYPOSITION,8,QtLS(QT_TXT_JUMP_MORE));   // 超额首项固定「更多 ...」
+        pPopupMenu->InsertMenu(iPos++,MF_SEPARATOR|MF_BYPOSITION);                         // 「更多 ...」下方分隔线
+    }
+    int nShow=(int)m_aIconJumpCache.size()<iJumpMenuMax?(int)m_aIconJumpCache.size():iJumpMenuMax;
+    for(int j=0;j<nShow;j++){
+        CString sName=GetFileName(CString(m_aIconJumpCache[j].sPath.c_str()));
+        sName.Replace(_T("&"),_T("&&"));                // 菜单助记符转义：文件名含 & 不误造快捷键
+        pPopupMenu->InsertMenu(iPos++,MF_STRING|MF_BYPOSITION,200+j,sName);
+    }
+    if(nShow<=0) pPopupMenu->AppendMenu(MF_STRING|MF_GRAYED,0,QtLS(QT_TXT_JUMP_EMPTY_SUB));   // 空态置灰提示
+    EdgeLog(_T("JumpFillDone items=%d sub=0x%p"),pPopupMenu->GetMenuItemCount(),   // 填充结果取证：区分插入失败/显示引擎换柄 v1.0.170
+            (void*)pPopupMenu->GetSafeHmenu());
+}
+
+// v1.0.159 图标区「更多 ...」：全量历史选择窗（内存模板模态，双击打开=任务栏同语义）
+void CQuickToolDlg::OnIconJumpMore(){
+    if(m_sIconJumpExe.IsEmpty()) return;
+    EnsureIconJumpCollected();
+    CStringArray aPaths,aSrcs,aTargets,aArgs;
+    CArray<FILETIME,FILETIME&> aFts;
+    for(size_t i=0;i<m_aIconJumpCache.size();i++){
+        FILETIME ftOpen=m_aIconJumpCache[i].ftOpen;    // CArray::Add 形参非 const 引用，先取局部副本
+        aPaths.Add(m_aIconJumpCache[i].sPath.c_str());
+        aSrcs.Add(m_aIconJumpCache[i].sCategory.c_str());
+        aTargets.Add(m_aIconJumpCache[i].sTarget.c_str());
+        aArgs.Add(m_aIconJumpCache[i].sArgs.c_str());
+        aFts.Add(ftOpen);
+    }
+    CString sName=GetFileName(m_sIconJumpExe);
+    QtJumpShowDlg(GetSafeHwnd(),sName,aPaths,aSrcs,aFts,aTargets,aArgs);
+}
+
+// v1.0.159 图标区「最近打开」条目：启动器型带参启动宿主（任务栏点击同语义），其余默认关联打开
+void CQuickToolDlg::OnIconJumpItem(UINT a_nID){
+    int i=(int)a_nID-200;
+    if(i<0||i>=(int)m_aIconJumpCache.size()) return;
+    const QT_JUMP_ITEM& rIt=m_aIconJumpCache[i];
+    if(!rIt.sArgs.empty()){
+        HINSTANCE hInstJump=::ShellExecute(GetSafeHwnd(),_T("open"),CString(rIt.sTarget.c_str()),CString(rIt.sArgs.c_str()),NULL,SW_SHOWNORMAL);
+        if((INT_PTR)hInstJump>32) g_theCatalog.RecordLaunch(CString(rIt.sTarget.c_str()));   // v1.0.208 启动器型条目埋点（宿主 exe；入口自滤非 exe/相对路径）
+    }
+    else
+        ::ShellExecute(GetSafeHwnd(),_T("open"),CString(rIt.sPath.c_str()),NULL,NULL,SW_SHOWNORMAL);
+}
+
+// v1.0.164 树右键「最近打开」子菜单懒填充（树菜单弹出 owner=主对话框，WM_INITMENUPOPUP 直达
+// 对话框；判据复用图标区 m_hIconJumpMenu，采集/填充/分发全链复用 IconJumpInitMenuPopup
+// +OnIconJumpMore/OnIconJumpItem——三类右键（窗口列表/图标区/树）同一份「最近打开」实现）
+void CQuickToolDlg::OnInitMenuPopup(CMenu* pPopupMenu, UINT nIndex, BOOL bSysMenu) {
+    EdgeLog(_T("OnInitMenuPopup popup=0x%p jump=0x%p exeEmpty=%d"),         // 树菜单懒填充取证（QTL_log.flag 门控）v1.0.164
+            (void*)(pPopupMenu?pPopupMenu->GetSafeHmenu():NULL),
+            (void*)m_hIconJumpMenu,m_sIconJumpExe.IsEmpty()?1:0);
+    CDialogEx::OnInitMenuPopup(pPopupMenu, nIndex, bSysMenu);
+    IconJumpInitMenuPopup(pPopupMenu, nIndex, bSysMenu);    // 内部自判 HMENU：非「最近打开」子菜单直接返回
 }
 
 // 弹输入框重命名分组（分组条双击/菜单"重命名分组"共用）2026.10.26
@@ -8160,6 +8784,18 @@ void CQuickToolDlg::OnPopmenuIconOpenFolder(){
     } else if(DirectoryExists(sTarget)){
         ShellExecute(NULL,_T("open"),sTarget,NULL,NULL,SW_SHOWNORMAL);
     }
+}
+
+// 复制图标目标路径到剪贴板（右键菜单）：.lnk 指向的目标文件完整路径（非 .lnk/解析失败为原路径），
+// 与树右键「复制路径」同语义：复用 GetShortcutTargetPath+CopyTextToClipboard 2026.12.09
+void CQuickToolDlg::OnPopmenuIconCopyPath(){
+    int iGroup=m_iIconMouseGroup;
+    int iItem=m_iIconMouseItem;
+    m_iIconMouseGroup=-1;
+    m_iIconMouseItem=-1;
+    QT_ICON_GROUP* pGroup=GetIconGroup(iGroup);
+    if(!pGroup||iItem<0||iItem>=pGroup->aLnks.GetSize()) return;
+    CopyTextToClipboard(GetShortcutTargetPath(pGroup->aLnks[iItem]));
 }
 
 // 修改图标项属性（右键菜单）：系统快捷方式属性页可改目标/起始位置/图标 2026.10.21
@@ -8654,10 +9290,19 @@ void CQuickToolDlg::OnRefresh(){
 
 // 根据路径查找树节点
 HTREEITEM CQuickToolDlg::FindTreeItemByPath(CString sPath, HTREEITEM hParent) {
+    // v1.0.166 尾随反斜杠归一：子节点 data=ff.GetFilePath()（无尾随\），根节点=Config
+    // Path（有尾随\），查询方多在补 \ 后传入——两侧各自取副本 TrimRight 后再比较
+    //（不改存储数据），修复图标拖到深层文件夹后 hTarget=NULL 刷错根、树不即时显示
+    //（需手动刷新才见新文件） v1.0.166
+    sPath.TrimRight(_T('\\'));
     HTREEITEM hChild = hParent ? m_tvwFolder.GetChildItem(hParent) : m_tvwFolder.GetRootItem();
     while(hChild){
         CString* pItemPath = (CString*)m_tvwFolder.GetItemData(hChild);
-        if(pItemPath && pItemPath->CompareNoCase(sPath) == 0) return hChild;   // 占位节点 data 为空：跳过防空指针解引用（v1.0.89）2026.11.01
+        if(pItemPath){
+            CString sItemNorm = *pItemPath;                 // 局部副本归一，不动存储串
+            sItemNorm.TrimRight(_T('\\'));
+            if(sItemNorm.CompareNoCase(sPath) == 0) return hChild;   // 占位节点 data 为空：跳过防空指针解引用（v1.0.89）2026.11.01
+        }
         HTREEITEM hFound = FindTreeItemByPath(sPath, hChild);
         if(hFound) return hFound;
         hChild = m_tvwFolder.GetNextSiblingItem(hChild);
@@ -8784,17 +9429,67 @@ void CQuickToolDlg::OnRclickTvwFolder(NMHDR* pNMHDR, LRESULT* pResult){
     CMenu* pPopup = menu.GetSubMenu(0);
     ASSERT(pPopup != NULL);
     QtLocalizeMenu(pPopup);                                 // 弹出前按当前语言取词 2026.10.22
+    // v1.0.164 树右键「最近打开」子菜单（与窗口列表/图标区同款逻辑）：.lnk 节点解析目标 exe、
+    // .exe 节点用自身（其余类型不加=图标区「非 .exe 不加」同规则），空占位子菜单居第一位，
+    // 展开时经主对话框 OnInitMenuPopup→IconJumpInitMenuPopup 懒填充，点击 200+i/8 命令
+    // 经既有消息映射复用图标区分发（树菜单资源 ID 全在 32779+，与 8/200..219 无冲突）
+    m_sIconJumpExe.Empty();
+    m_hIconJumpMenu=NULL;
+    CString sTreePath=GetCurrFilePath();
+    CString sTreeExe;
+    if(sTreePath.GetLength()>=4 && lstrcmpi(sTreePath.Right(4),_T(".lnk"))==0){
+        sTreeExe=QtResolveLnkExe(sTreePath);                // 直读 .lnk 存储目标（目标非 .exe 返回空=不加）
+    } else if(sTreePath.GetLength()>=4 && lstrcmpi(sTreePath.Right(4),_T(".exe"))==0 && FileExists(sTreePath)){
+        sTreeExe=sTreePath;                                 // .exe 节点直接用自身作采集键
+    }
+    if(!sTreeExe.IsEmpty()){
+        CMenu menuRecent;                                   // 「最近打开」子菜单（局部存活覆盖模态 TrackPopupMenu）
+        if(menuRecent.CreatePopupMenu()){
+            m_sIconJumpExe=sTreeExe;
+            pPopup->InsertMenu(0,MF_POPUP|MF_BYPOSITION,(UINT_PTR)menuRecent.GetSafeHmenu(),QtLS(QT_TXT_WR_RECENT_SUB));
+            m_hIconJumpMenu=menuRecent.GetSafeHmenu();
+            // v1.0.170 构建期急切填充：树菜单为 LoadMenu 资源子菜单形态，其子菜单
+            // WM_INITMENUPOPUP 投递在实机不可依赖（v1.0.164 owner=对话框/v1.0.169
+            // owner=树控件两轮实机均空）——菜单弹出前条目即就位（判据自匹配：
+            // m_hIconJumpMenu 刚设），填毕清判据防懒填充二次插入重复条目
+            IconJumpInitMenuPopup(&menuRecent,0,FALSE);
+            m_hIconJumpMenu=NULL;
+        }
+    }
     CWnd* pWndPopupOwner = this;
 
     while (pWndPopupOwner->GetStyle() & WS_CHILD)
         pWndPopupOwner = pWndPopupOwner->GetParent();
 
+    // v1.0.169 菜单 owner=树控件本体+TPM_RETURNCMD（对齐 CMyIconListCtrl v1.0.160 实机已验证
+    // 形态：WM_INITMENUPOPUP 经树控件委托 IconJumpInitMenuPopup 懒填充「最近打开」；v1.0.164
+    // 的 owner=主对话框形态实机展开子菜单无任何条目）。命令经 switch 直调既有处理函数，
+    // 与消息映射 ON_COMMAND 各项一一对应、语义零变化
     KillTimer(1);
     m_bCtxMenuOpen=TRUE;                               // 弹出期贴边不收缩 2026.10.31
-    pPopup->TrackPopupMenu(TPM_LEFTALIGN | TPM_RIGHTBUTTON, pntPoint.x, pntPoint.y, pWndPopupOwner);
+    pWndPopupOwner->SetForegroundWindow();             // TrackPopupMenu 需前台属主（窗口列表/图标区同式）v1.0.164
+    UINT uCmd=pPopup->TrackPopupMenu(TPM_RETURNCMD|TPM_LEFTALIGN|TPM_RIGHTBUTTON,
+        pntPoint.x,pntPoint.y,&m_tvwFolder);
     m_bCtxMenuOpen=FALSE;
+    m_hIconJumpMenu=NULL;                              // 菜单已毁（含子菜单），判据句柄失效（v1.0.164）
     SetTimer(1, 200, NULL);
     m_pntOldPoint=pntPoint;
+    switch(uCmd){
+    case ID_POPMENU_ADD:                       OnPopmenuAdd();                 break;
+    case ID_POPMENU_ADD_FOLDER:                OnPopmenuAddFolder();           break;
+    case ID_POPMENU_CREATE_FOLDER:             OnPopmenuCreateFolder();        break;
+    case ID_POPMENU_DELETE:                    OnPopmenuDeleteFile();          break;
+    case ID_POPMENU_RENAME:                    OnPopmenuRename();              break;
+    case ID_POPMENU_COPY_PATH:                 OnPopmenuCopyPath();            break;
+    case ID_POPMENU_COPY_NAME:                 OnPopmenuCopyName();            break;
+    case ID_POPMENU_32785:                     OnPopmenu32785();               break;
+    case ID_POPMENU_OPEN_FOLDER:               OnPopmenuOpenFolder();          break;
+    case ID_POPMENU_OPEN_FOLDER_WITH_SHORTCUT: OnPopmenuOpenFolderWithShortcut(); break;
+    case 8:                                    OnIconJumpMore();               break;   // 「更多 ...」（复用图标区命令号）
+    default:
+        if(uCmd>=200) OnIconJumpItem(uCmd);             // 「最近打开」条目（越界由 OnIconJumpItem 内部滤）
+        break;                                          // 0=点菜单外/ESC 收起：无动作
+    }
 
     *pResult = 0;
 }
@@ -8942,8 +9637,43 @@ void CQuickToolDlg::OnPopmenuCopyName() {
 
 // 根据文件路径创建快捷方式
 BOOL CreateShortcut(CString sPath, CString sLinkPath) {
-    // 如果 sPath 是快捷方式，则直接复制一个快捷方式
+    // 如果 sPath 是快捷方式：读源 lnk 解析目标并把「起始位置」补填为目标所在目录
+    // （图标/参数/备注/显示方式等其余字段经载入接口原样保留；COM 载入或目标解析失败
+    // 回退直接复制保留原字段）2026.12.08
     if(sPath.Right(4).CompareNoCase(_T(".lnk")) == 0){
+        HRESULT hresLnk;
+        IShellLink* pslLnk;
+        hresLnk = CoCreateInstance(CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, IID_IShellLink, (LPVOID*)&pslLnk);
+        if (SUCCEEDED(hresLnk)) {
+            IPersistFile* ppfLnk;
+            hresLnk = pslLnk->QueryInterface(IID_IPersistFile, (LPVOID*)&ppfLnk);
+            if (SUCCEEDED(hresLnk)) {
+                USES_CONVERSION;
+                if (SUCCEEDED(ppfLnk->Load(T2COLE(sPath), STGM_READ))) {
+                    TCHAR szTarget[MAX_PATH] = _T("");
+                    // SLGP_RAWPATH 取 lnk 记录的目标路径，不触发网络解析（快且无副作用）
+                    if (SUCCEEDED(pslLnk->GetPath(szTarget, MAX_PATH, NULL, SLGP_RAWPATH)) && szTarget[0] != _T('\0')) {
+                        CString sTarget = szTarget;
+                        // 相对路径目标补全为相对源 lnk 所在目录（绝对/UNC 路径不动）
+                        if (sTarget.Find(_T(':')) < 0 && sTarget.Left(2) != _T("\\\\")) {
+                            int iSlashS = sPath.ReverseFind(_T('\\'));
+                            if (iSlashS > 0) sTarget = sPath.Left(iSlashS + 1) + sTarget;
+                        }
+                        int iSlashT = sTarget.ReverseFind(_T('\\'));
+                        // 起始位置=目标所在目录（用户需求 2026.12.08：拖入已有 .lnk 同样补填）
+                        if (iSlashT > 0) pslLnk->SetWorkingDirectory(sTarget.Left(iSlashT));
+                        hresLnk = ppfLnk->Save(T2COLE(sLinkPath), TRUE);
+                    } else {
+                        hresLnk = E_FAIL;   // 目标为空（非文件类目标）→回退直接复制
+                    }
+                } else {
+                    hresLnk = E_FAIL;       // 源 lnk 载入失败→回退直接复制
+                }
+                ppfLnk->Release();
+            }
+            pslLnk->Release();
+        }
+        if (SUCCEEDED(hresLnk)) return TRUE;
         return CopyFile(sPath, sLinkPath, FALSE);
     }
     HRESULT hres;
@@ -8955,8 +9685,7 @@ BOOL CreateShortcut(CString sPath, CString sLinkPath) {
         // Set the path to the shortcut target, and add the description.
         psl->SetPath(sPath);
         // 起始位置=目标文件所在目录（用户需求 2026.11.09：拖入 exe/文件建快捷方式除目标外
-        // 还要填充起始位置；根目录目标不设由系统默认；拖入已有 .lnk 走上方 CopyFile 分支
-        // 保留原字段不受影响）
+        // 还要填充起始位置；根目录目标不设由系统默认；拖入已有 .lnk 由上方分支同样补填）
         int iSlash = sPath.ReverseFind(_T('\\'));
         if (iSlash > 0) psl->SetWorkingDirectory(sPath.Left(iSlash));
         //psl->SetDescription(L"My Shortcut");
@@ -9149,9 +9878,13 @@ void CQuickToolDlg::SetTreeDropHighlight(HTREEITEM a_hFolder) {
     }
 }
 
-// 图标项移动到树文件夹（反向拖放）：.lnk 移出 Icons\ 到目标文件夹、图标列表收项、
-// 树刷新出新节点；目标名=快捷方式目标友好名+.lnk（取不到回退原名）2026.10.27
-void CQuickToolDlg::MoveIconItemToTree(int a_iGroup, int a_iIndex, HTREEITEM a_hFolder) {
+// 图标项复制到树文件夹（反向拖放）：.lnk 复制到目标文件夹并刷新树出新节点。
+// v1.0.165 改移动为复制（用户需求"拖过去的时候原有的快捷方式不能删除"：图标区条目
+// 与 Icons 源文件均保留，不 RemoveIconItem/不 SaveConfig）；v1.0.167 按用户需求落点
+// 名=目标可执行文件的文件名（GetShortcutTargetPath 解析目标 basename+.lnk，解析失败
+// 回退原名）——复制语义下源文件在 Icons 原样保留，改名不再有"两边都没有"之虞；
+// 同名冲突弹提示中止
+void CQuickToolDlg::CopyIconItemToTree(int a_iGroup, int a_iIndex, HTREEITEM a_hFolder) {
     if (!a_hFolder || !m_tvwFolder.GetSafeHwnd()) return;
     QT_ICON_GROUP* pGroup = GetIconGroup(a_iGroup);
     if (!pGroup) return;
@@ -9160,23 +9893,23 @@ void CQuickToolDlg::MoveIconItemToTree(int a_iGroup, int a_iIndex, HTREEITEM a_h
     CString sTargetDir = *(CString*)m_tvwFolder.GetItemData(a_hFolder);
     if (!DirectoryExists(sTargetDir)) return;
     if (sTargetDir.Right(1) != _T("\\")) sTargetDir += _T("\\");
-    CString sSourceDir = GetFilePath(sSource);
-    if (sSourceDir == sTargetDir) return;           // 已在目标文件夹中：无需移动
-    // 目标文件名：目标程序友好名 + .lnk（解析失败回退原名去扩展名）
+    // 落点文件名=目标可执行文件文件名（v1.0.167 用户需求：006.lnk→devenv.lnk 这类
+    // 可辨识名；目标解析失败回退源文件原名）
     CString sName = GetFileNameExtend(GetShortcutTargetPath(sSource), false);
     if (sName.IsEmpty()) sName = GetFileNameExtend(sSource, false);
     if (sName.IsEmpty()) sName = GetFileName(sSource);
     CString sDestFile = sTargetDir + sName + _T(".lnk");
+    CString sSourceDir = GetFilePath(sSource);
+    if (sSourceDir == sTargetDir) return;           // 已在目标文件夹中：无需复制
     if (FileExists(sDestFile)) {
         AfxMessageBox(QtLS(QT_TXT_MSG_SAME_NAME));
         return;
     }
-    if (!MoveFile(sSource, sDestFile)) {
-        AfxMessageBox(QtLS(QT_TXT_MSG_MOVE_FAIL));
+    if (!CopyFile(sSource, sDestFile, TRUE)) {      // bFailIfExists=TRUE：绝不覆盖目标
+        AfxMessageBox(QtLS(QT_TXT_MSG_COPY_FAIL));
         return;
     }
-    RemoveIconItem(a_iGroup, a_iIndex, FALSE);      // 文件已移走：仅收列表不动文件
-    SaveConfig();
+    // 复制语义：源文件/图标条目/配置原样保留，仅树侧差分出新节点
     HTREEITEM hTarget = FindTreeItemByPath(sTargetDir);
     RefreshTreeOneLevel(hTarget, sDestFile);        // 仅目标目录一层差分同步（子目录展开态保持，v1.0.89）2026.11.01
 }

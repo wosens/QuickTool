@@ -191,6 +191,12 @@
       <AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ResourceCompile>
   </ItemDefinitionGroup>
+  <!-- v1.0.174 月历日程闹钟资产：源 res\sound\alarm.mp3，各配置生成后复制到 $(OutDir)sound\（exe 同目录，便携口径） -->
+  <ItemDefinitionGroup>
+    <PostBuildEvent>
+      <Command>if not exist "$(TargetDir)sound" mkdir "$(TargetDir)sound"&#x0D;&#x0A;if exist "$(ProjectDir)res\sound\alarm.mp3" copy /y "$(ProjectDir)res\sound\alarm.mp3" "$(TargetDir)sound\alarm.mp3" &gt;nul&#x0D;&#x0A;exit /b 0</Command>
+    </PostBuildEvent>
+  </ItemDefinitionGroup>
   <ItemGroup>
     <Text Include="ReadMe.txt" />
   </ItemGroup>
@@ -219,6 +225,10 @@
     <ClInclude Include="JumpListReader.h" />
     <ClInclude Include="CAutoStick.h" />
     <ClInclude Include="SysAreaWnd.h" />
+    <ClInclude Include="QtLunar.h" />
+    <ClInclude Include="ScheduleMgr.h" />
+    <ClInclude Include="ScheduleDlg.h" />
+    <ClInclude Include="SchedMgrDlg.h" />
     <ClInclude Include="StartCatalog.h" />
     <ClInclude Include="StartMenuWnd.h" />
     <ClInclude Include="DlgInputBox.h" />
@@ -252,6 +262,10 @@
     <ClCompile Include="CAutoStick.cpp" />
     <ClCompile Include="EdgeBarWnd.cpp" />
     <ClCompile Include="SysAreaWnd.cpp" />
+    <ClCompile Include="QtLunar.cpp" />
+    <ClCompile Include="ScheduleMgr.cpp" />
+    <ClCompile Include="ScheduleDlg.cpp" />
+    <ClCompile Include="SchedMgrDlg.cpp" />
     <ClCompile Include="StartCatalog.cpp" />
     <ClCompile Include="StartMenuWnd.cpp" />
     <ClCompile Include="DlgInputBox.cpp" />
@@ -278,6 +292,7 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="res\QuickTool.rc2" />
+    <None Include="res\sound\alarm.mp3" />
   </ItemGroup>
   <ItemGroup>
     <Image Include="icon\icon3.ico" />
